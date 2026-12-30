@@ -30,9 +30,11 @@ struct TemplateProvisionerTests {
     #expect(result == TemplateProvisioning(user: "admin", kubeconfig: nil))
     let calls = harness.tart.calls.filter { $0 != "list" }
     #expect(calls.first == "clone \(LinuxTemplate.baseImageReference) dev")
-    #expect(calls.dropFirst().first?.hasPrefix("run dev") == true)
-    #expect(calls.dropFirst().first?.contains("--no-graphics") == true)
-    #expect(calls.contains("exec dev ready"))
+    // A readiness probe can log before the detached run process gets scheduled.
+    let runs = calls.filter { $0.hasPrefix("run dev ") }
+    #expect(runs.count == 1)
+    #expect(runs.first?.contains("--no-graphics") == true)
+    #expect(calls.dropLast().last == "exec dev ready")
     #expect(calls.last == "exec dev recipe docker key=\(Self.key)")
     #expect(harness.events.phases == [.cloning, .starting, .waitingForGuestAgent, .provisioning])
     #expect(harness.events.progress == [0, 0.4, 1])
@@ -69,6 +71,17 @@ struct TemplateProvisionerTests {
   }
 
   // MARK: Failures
+
+  @Test func fakeAgentCannotAnswerBeforeBoot() async throws {
+    let harness = try Harness()
+    defer { harness.remove() }
+    try harness.tart.addVM("dev")
+    try harness.tart.setFlag("agent-answers")
+    await #expect(throws: TartError.self) {
+      try await harness.tart.client.execute(.exec(ExecOptions(name: "dev", command: ["true"])))
+    }
+    #expect(harness.tart.calls == ["exec dev not-ready"])
+  }
 
   @Test func cloneFailureStopsBeforeStarting() async throws {
     let harness = try Harness()
