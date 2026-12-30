@@ -50,6 +50,29 @@ final class AppSettings {
     didSet { secrets.write(sshPassword, service: Self.sshService) }
   }
 
+  // Detached VMs outlive the app. A PID alone can be reused after the VM exits.
+  private func launchKey(_ pid: Int32) -> String? {
+    guard let start = ProcessInspector.startTime(of: pid) else { return nil }
+    return "\(pid)/\(start)"
+  }
+
+  func recordClipboardEngine(_ engine: ClipboardEngine, for pid: Int32) {
+    guard let key = launchKey(pid) else { return }
+    let previous = defaults.dictionary(forKey: "launchClipboardEngines") as? [String: String] ?? [:]
+    var active = previous.filter { entry in
+      guard let first = entry.key.split(separator: "/").first, let pid = Int32(first) else { return false }
+      return launchKey(pid) == entry.key
+    }
+    active[key] = engine.rawValue
+    defaults.set(active, forKey: "launchClipboardEngines")
+  }
+
+  func recordedClipboardEngine(for pid: Int32) -> ClipboardEngine? {
+    guard let key = launchKey(pid),
+          let raw = defaults.dictionary(forKey: "launchClipboardEngines")?[key] as? String else { return nil }
+    return ClipboardEngine(rawValue: raw)
+  }
+
   // MARK: Registries & network
 
   /// Sets `TART_NO_AUTO_PRUNE` so pulls and clones never prune caches automatically.

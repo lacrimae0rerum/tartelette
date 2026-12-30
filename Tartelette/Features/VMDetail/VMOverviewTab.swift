@@ -227,14 +227,19 @@ private struct NetworkCard: View {
     }
   }
 
-  private var networkSummary: String {
+  private var effectiveNetwork: RunOptions.Network {
     let options = model.library.launchedOptions[vm.name] ?? model.profiles.profile(for: vm.name).options
-    switch options.network {
+    return options.network
+  }
+
+  private var networkSummary: String {
+    switch effectiveNetwork {
     case .shared: return "Shared network (NAT). Resolve with DHCP."
     case .bridged(let interfaces):
       return "Bridged to \(interfaces.joined(separator: ", ")). Resolve with ARP or the guest agent."
     case .softnet: return "Softnet isolation. Resolve with DHCP or the guest agent."
     case .hostOnly: return "Host-only network. Resolve with DHCP or the guest agent."
+    case .localSocket: return "Addressing depends on the local peer. Try the guest agent."
     }
   }
 
@@ -356,10 +361,14 @@ private struct HostProcessesCard: View {
     }
     if let process = library.launched[vm.name] {
       rows.append(KeyValueRow("Started", Formatting.relative(process.launchedAt)))
-      rows.append(
-        KeyValueRow(
-          "Command", process.commandLine, monospaced: true,
-          accessory: AnyView(CopyButton(value: process.commandLine))))
+      if case .localSocket = library.launchedOptions[vm.name]?.network {
+        rows.append(KeyValueRow("Network", "Local socket (descriptor assigned at launch)"))
+      } else {
+        rows.append(
+          KeyValueRow(
+            "Command", process.commandLine, monospaced: true,
+            accessory: AnyView(CopyButton(value: process.commandLine))))
+      }
     } else {
       rows.append(KeyValueRow("Started by", "Another app or Terminal"))
     }

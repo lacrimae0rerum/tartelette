@@ -11,8 +11,11 @@ public enum TerminalLauncher {
   ///   - title: The Terminal window title.
   ///   - tartDirectory: The directory of the Tart the app uses, put first on `PATH` so `tart` there
   ///     is that Tart even when it isn't on the user's `PATH` (a copy Tartelette manages).
-  public static func open(commandLine: String, title: String, tartDirectory: URL? = nil) throws {
-    let script = try makeScript(commandLine: commandLine, title: title, tartDirectory: tartDirectory)
+  ///   - tartHome: The Tart inventory (`TART_HOME`) the app uses, exported so a variable set by
+  ///     the user's shell can't point `tart` at a different inventory (and at homonymous VMs).
+  public static func open(commandLine: String, title: String, tartDirectory: URL? = nil, tartHome: URL? = nil) throws {
+    let script = try makeScript(
+      commandLine: commandLine, title: title, tartDirectory: tartDirectory, tartHome: tartHome)
     let open = Process()
     open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
     open.arguments = ["-a", "Terminal", script.path]
@@ -21,7 +24,7 @@ public enum TerminalLauncher {
 
   /// Creates the executable script in a per-user temporary directory and returns its URL.
   static func makeScript(
-    commandLine: String, title: String, directory: URL? = nil, tartDirectory: URL? = nil
+    commandLine: String, title: String, directory: URL? = nil, tartDirectory: URL? = nil, tartHome: URL? = nil
   ) throws -> URL {
     let folder =
       directory
@@ -43,6 +46,11 @@ public enum TerminalLauncher {
     // The Tart the app uses comes first, even when it isn't on the user's PATH.
     if let tartDirectory {
       lines.append("export PATH=\(ShellQuoting.quote(tartDirectory.path)):\"$PATH\"")
+    }
+    // The inventory the app uses, not whatever the user's shell exports: without it `tart` could
+    // read another TART_HOME and pick a homonymous VM from another inventory.
+    if let tartHome {
+      lines.append("export TART_HOME=\(ShellQuoting.quote(tartHome.path))")
     }
     lines += ["printf '\\e]0;%s\\a' \(ShellQuoting.quote(title))", "clear", "exec \(commandLine)", ""]
     let body = lines.joined(separator: "\n")

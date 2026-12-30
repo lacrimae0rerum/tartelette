@@ -64,9 +64,11 @@ final class Job: Identifiable {
     case .line(let text, let isError):
       append(text, isError: isError)
     case .status(let text):
+      // The same text already arrived as `.line` — TartOperation emits both for one status line —
+      // so appending here showed every status line twice in the output. The `.line` event adds the
+      // row; this only moves the phase shown in the job's header.
       phase = text
       progress = nil
-      append(text, isError: false)
     case .progress(let value):
       progress = value
     case .finished(let exitCode, let message):

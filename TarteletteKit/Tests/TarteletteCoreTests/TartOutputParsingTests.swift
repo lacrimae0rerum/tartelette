@@ -55,6 +55,17 @@ struct TartOutputParsingTests {
     #expect(config.macAddress == "6e:ea:20:d0:59:75")
   }
 
+  @Test func parsesHiDPIDisplayDensity() throws {
+    let json = """
+      { "cpuCount" : 4, "display" : { "height" : 1800, "pixelsPerInch" : 144, "unit" : "px",
+        "width" : 2560 }, "memorySize" : 8589934592, "os" : "darwin" }
+      """
+    let config = try TartOutputParsing.parseConfig(Data(json.utf8))
+    #expect(config.display?.pixelsPerInch == 144)
+    #expect(config.display?.unit == "px")
+    #expect(config.operatingSystem == .macOS)
+  }
+
   @Test func parsesIPAndURLs() {
     #expect(TartOutputParsing.parseIP("192.168.64.5\n") == "192.168.64.5")
     #expect(TartOutputParsing.parseIP("no IP address found") == nil)

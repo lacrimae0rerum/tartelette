@@ -83,7 +83,7 @@ extension AgentToolbox {
       let result = AgentReadFileResult(
         path: path, content: page.content, encoding: page.encoding, offset: offset, length: page.length, size: size,
         endOfFile: offset + page.length >= size)
-      return (result, "\(path), bytes \(offset)..<\(offset + page.length) of \(size)")
+      return (result, "bytes \(offset)..<\(offset + page.length) of \(size)")
     }
   }
 

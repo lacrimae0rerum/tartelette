@@ -109,9 +109,10 @@ final class ClipboardCenter {
 
   func agentStatus(for name: String) -> GuestAgentStatus { states[name]?.agentStatus ?? .unknown }
 
-  /// The clipboard engine in effect for a VM (Automatic resolved by guest OS).
+  /// The clipboard engine in effect for a VM: the one its current `tart run` process was started
+  /// with, including one-shot overrides recovered when the app reopens.
   func engine(for name: String) -> ClipboardEngine {
-    profiles.profile(for: name).clipboardEngine.resolved(for: library.os(of: name))
+    library.effectiveEngine(for: name)
   }
 
   var activeSessionCount: Int { states.values.filter(\.isSyncing).count }
@@ -252,7 +253,9 @@ final class ClipboardCenter {
       state.session = session
       state.eventTask = Task { [weak state] in
         for await event in session.events {
-          guard let state else { return }
+          // Only the session that is still current may touch the state: a reply of a session the
+          // center has already replaced or stopped is dropped.
+          guard let state, state.session === session else { return }
           Self.apply(event, to: state)
         }
       }
@@ -291,7 +294,14 @@ final class ClipboardCenter {
     case .failed(let message):
       state.record(.failed, message)
     case .guestStatus(let status):
-      if case .unavailable = status { state.agentStatus = status }
+      if case .unavailable = status {
+        state.agentStatus = status
+      } else if status.isAvailable, !state.agentStatus.isAvailable {
+        // The live session got the guest back: restore the status (the endpoint — and with it
+        // guest metrics — follows from it). Events never start or stop sessions, so this cannot
+        // resurrect a cancelled session or the Off engine.
+        state.agentStatus = status
+      }
     }
   }
 
@@ -379,7 +389,8 @@ final class ClipboardCenter {
     defer { state.isTransferring = false }
     do {
       let paths = try await GuestFileTransfer.send(files, to: endpoint, destination: destination, bridge: bridge)
-      let label = files.count == 1 ? files[0].lastPathComponent : "\(files.count) items"
+      // Count what actually arrived, not what was sent: a partial copy now fails below instead.
+      let label = paths.count == 1 ? files[0].lastPathComponent : "\(paths.count) items"
       state.record(.sent, "Copied \(label) to \(destination)")
       return paths
     } catch {

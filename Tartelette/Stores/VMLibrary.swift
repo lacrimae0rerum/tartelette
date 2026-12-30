@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import TarteletteInstall
 import TarteletteKit
 
 /// A VM appeared, disappeared or changed state between two refreshes.
@@ -23,10 +24,18 @@ final class VMLibrary {
   private(set) var vms: [VMListing] = []
   private(set) var images: [VMListing] = []
   private(set) var configs: [String: VMConfigFile] = [:]
-  /// `tart run` processes started by this app, by VM name.
-  private(set) var launched: [String: RunningVMProcess] = [:]
-  /// The options each launched VM was started with.
-  private(set) var launchedOptions: [String: RunOptions] = [:]
+  private struct Launch {
+    let process: RunningVMProcess
+    let options: RunOptions
+    let engine: ClipboardEngine
+  }
+
+  /// VM names can be reused across Tart homes. Keep one-shot options bound to their process.
+  private var launches: [URL: [String: Launch]] = [:]
+  private var currentLaunches: [String: Launch] { launches[context.paths.home] ?? [:] }
+  var launched: [String: RunningVMProcess] { currentLaunches.mapValues(\.process) }
+  var launchedOptions: [String: RunOptions] { currentLaunches.mapValues(\.options) }
+
   /// Running VMs that Tartelette started in an earlier session (matched through the run log).
   private(set) var adoptedLaunches: Set<String> = []
   /// VNC URLs printed by `tart run --vnc*`.
@@ -39,6 +48,10 @@ final class VMLibrary {
   private(set) var lastRefresh: Date?
   /// Number of listing attempts applied so far (successful or not); see `refreshAndWait()`.
   private(set) var listGeneration = 0
+  /// The client whose listing attempt completed last, successfully or not; nil while Tart is
+  /// gone. Listings of a client that was replaced mid-refresh are discarded and never recorded
+  /// here, so `refreshAndWait()` can tell the current environment's answer from a stale one.
+  private(set) var listedClient: TartClient?
 
   /// Observers notified after each refresh that changed something (ClipboardCenter, MetricsCenter,
   /// Dock badge).
@@ -82,15 +95,51 @@ final class VMLibrary {
 
   /// `~/Library/Logs/Tartelette/<name>.log`, where `tart run` output goes.
   func logFile(for name: String) -> URL {
-    URL.libraryDirectory
-      .appendingPathComponent("Logs/Tartelette", isDirectory: true)
-      .appendingPathComponent("\(name).log")
+    agents.paths.logs.appendingPathComponent("\(name).log")
   }
 
-  /// Whether `tart suspend` is safe: Tart kills VMs that weren't started with `--suspendable`.
+  /// Whether `tart suspend` is safe: Tart kills VMs that weren't started with `--suspendable`,
+  /// so only a process this app started with the option in this session qualifies. A saved
+  /// profile — or a change to it — says nothing about how the running process was started, and
+  /// neither does adopting a VM from an earlier session: without evidence the action stays
+  /// disabled, and enabling “Suspendable” applies to the next launch.
   func canSuspend(_ name: String) -> Bool {
-    guard isRunning(name), os(of: name) == .macOS else { return false }
-    return launchedOptions[name]?.suspendable ?? profiles.profile(for: name).options.suspendable
+    guard isRunning(name), suspendProblems(of: name).isEmpty else { return false }
+    guard let launch = currentLaunches[name], launch.process.isRunning else { return false }
+    return launch.options.suspendable && pid(of: name) == launch.process.pid
+  }
+
+  /// The clipboard engine in effect for a VM: the one its current `tart run` process was
+  /// started with. An adopted launch without a verifiable choice cannot opt into the bridge.
+  func effectiveEngine(for name: String) -> ClipboardEngine {
+    if let launch = currentLaunches[name], launch.process.isRunning { return launch.engine }
+    if isRunning(name) {
+      if let pid = pid(of: name), let engine = settings.recordedClipboardEngine(for: pid) { return engine }
+      if adoptedLaunches.contains(name) { return .off }
+    }
+    return profiles.profile(for: name).clipboardEngine.resolved(for: os(of: name))
+  }
+
+  /// The problems that stop Tart from suspending (or resuming) this VM; empty when it can.
+  ///
+  /// The same facts feed the Run Options validation, so the editor and this final check agree.
+  func suspendProblems(of name: String) -> [String] {
+    SuspendSupport.suspendProblems(os: os(of: name), config: config(of: name), requirements: suspendRequirements)
+  }
+
+  /// What suspending a Linux VM needs from the Tart in use: a provable release of 2.42 or later.
+  ///
+  /// `tart --version` wins; a managed copy's folder names the version before it answers. A
+  /// `SNAPSHOT` build has no release number, so it doesn't count.
+  private var suspendRequirements: SuspendSupport.Requirements {
+    var version = context.version.flatMap(TartVersion.init)
+    if context.version == nil, case .managed(let folderVersion)? = context.environment?.source {
+      version = folderVersion.flatMap(TartVersion.init)
+    }
+    let caps = context.capabilities
+    let supported = caps.isKnown && caps.supports("run", option: "suspendable") && caps.supports("suspend")
+    return SuspendSupport.Requirements(
+      linuxSuspendSupported: supported && (version.map { $0 >= TartVersion(major: 2, minor: 42) } ?? false))
   }
 
   // MARK: Refreshing
@@ -123,23 +172,40 @@ final class VMLibrary {
     }
   }
 
-  func refresh() async {
-    guard let client = context.client else {
+  private func resetIfInventoryChanged() {
+    if listedClient?.environment.paths.home != context.client?.environment.paths.home {
       applyListing([], configs: [:])
-      hasLoaded = true
-      listGeneration += 1
-      return
+      ipAddresses.removeAll()
+      vncURLs.removeAll()
+      adoptedLaunches.removeAll()
     }
+  }
+
+  func refresh() async {
+    resetIfInventoryChanged()
     guard !isRefreshing else {
       refreshPending = true
       return
     }
     isRefreshing = true
     defer { isRefreshing = false }
-    repeat {
+    while true {
       refreshPending = false
+      // Read the client per attempt: TART_HOME may have changed while a listing was in flight.
+      guard let client = context.client else {
+        lastError = nil
+        applyListing([], configs: [:])
+        hasLoaded = true
+        listGeneration += 1
+        listedClient = nil
+        return
+      }
       do {
         let listing = try await client.list()
+        guard context.client === client else {
+          resetIfInventoryChanged()
+          continue
+        }
         var newConfigs: [String: VMConfigFile] = [:]
         for vm in listing where vm.source == .local {
           newConfigs[vm.name] = (try? client.configuration(of: vm.name)) ?? configs[vm.name]
@@ -147,27 +213,43 @@ final class VMLibrary {
         applyListing(listing, configs: newConfigs)
         lastError = nil
       } catch {
+        // The failure of a replaced client says nothing about the current environment either.
+        guard context.client === client else {
+          resetIfInventoryChanged()
+          continue
+        }
         lastError = error.localizedDescription
       }
       hasLoaded = true
       lastRefresh = .now
       listGeneration += 1
-    } while refreshPending
+      listedClient = client
+      if !refreshPending { return }
+    }
   }
 
-  /// Refreshes and returns only after a listing that started after this call has been applied.
+  /// Refreshes and returns only after a listing that started after this call has been applied —
+  /// and only when that listing belongs to the client that is current when the wait ends: a
+  /// listing from a replaced client (TART_HOME changed mid-refresh) describes another inventory
+  /// and is discarded by `refresh()`, so the wait goes on until the active environment answered.
   ///
   /// `refresh()` returns at once when another refresh is in flight; callers that must act on the
   /// current environment (for example after TART_HOME changed) need a listing that started later.
   func refreshAndWait() async {
-    // A refresh in flight may already be past its listing call: wait for one more after it.
-    let target = listGeneration + (isRefreshing ? 2 : 1)
-    while listGeneration < target, !Task.isCancelled {
-      if isRefreshing {
-        try? await Task.sleep(for: .milliseconds(50))
-      } else {
-        await refresh()
+    while !Task.isCancelled {
+      // A refresh in flight may already be past its listing call: wait for one more after it.
+      let target = listGeneration + (isRefreshing ? 2 : 1)
+      while listGeneration < target, !Task.isCancelled {
+        if isRefreshing {
+          try? await Task.sleep(for: .milliseconds(50))
+        } else {
+          await refresh()
+        }
       }
+      // The attempt that reached the target belonged to the client that was current when it
+      // completed. When the environment changed while we waited, one more round lists it;
+      // every round completes a real attempt, so the wait never spins.
+      if listedClient === context.client { return }
     }
   }
 
@@ -231,11 +313,37 @@ final class VMLibrary {
 
     var options = requested
     options.name = name
+    // Final check before launching, for the saved profile and the Run Options sheet alike:
+    // a suspendable start must be able to suspend, and Tart resumes a suspended VM as if it had
+    // `--suspendable` on, so its checks apply to resumes too.
+    let state = state(of: name)
+    if options.suspendable || state == .suspended {
+      let problems = SuspendSupport.resumeProblems(
+        os: os, config: config(of: name), options: options, requirements: suspendRequirements)
+      guard problems.isEmpty else {
+        let hint =
+          state == .suspended
+          ? "\n\nDiscarding the saved state (Stop with Options) lets the VM start from scratch."
+          : ""
+        navigation.show(title: "Can't start “\(name)”", message: problems.joined(separator: "\n") + hint)
+        return
+      }
+    }
+    if state == .suspended { options.suspendable = true }
     // Values tart's argument syntax can't carry are left out of argv; never launch without them.
     guard options.isLaunchable else {
       navigation.show(
         title: "Can't start “\(name)”",
         message: options.validationProblems.joined(separator: "\n") + "\n\nFix them in Run Options.")
+      return
+    }
+    let caps = context.capabilities
+    if case .localSocket = options.network, !caps.isKnown || !caps.supports("run", option: "net-fd") {
+      navigation.show(title: "Can't start “\(name)”", message: "Verify Tart supports --net-fd or select another network.")
+      return
+    }
+    if !options.vsockPorts.isEmpty, !caps.isKnown || !caps.supports("run", option: "vsock-socket") {
+      navigation.show(title: "Can't start “\(name)”", message: "Verify Tart supports --vsock-socket or remove the ports.")
       return
     }
     let engine = (clipboardEngine ?? profiles.profile(for: name).clipboardEngine).resolved(for: os)
@@ -245,8 +353,8 @@ final class VMLibrary {
     let logOffset = (try? FileManager.default.attributesOfItem(atPath: logFile.path)[.size] as? UInt64) ?? 0
     do {
       let process = try client.launch(options, logFile: logFile)
-      launched[name] = process
-      launchedOptions[name] = options
+      settings.recordClipboardEngine(engine, for: process.pid)
+      launches[client.environment.paths.home, default: [:]][name] = Launch(process: process, options: options, engine: engine)
       vncURLs[name] = nil
       watch(process, options: options, logOffset: logOffset)
       refreshSoon(after: .milliseconds(700))
@@ -257,11 +365,12 @@ final class VMLibrary {
 
   private func watch(_ process: RunningVMProcess, options: RunOptions, logOffset: UInt64) {
     let name = process.vmName
+    let home = context.paths.home
     if options.display == .vnc || options.display == .vncExperimental {
       Task { [weak self] in
         for _ in 0..<90 {
           try? await Task.sleep(for: .seconds(1))
-          guard let self, process.isRunning else { return }
+          guard let self, self.launched[name] === process, process.isRunning else { return }
           if let url = Self.vncURL(in: process.logFile, from: logOffset) {
             self.vncURLs[name] = url
             return
@@ -272,10 +381,10 @@ final class VMLibrary {
     Task { [weak self] in
       let code = await process.waitForExit()
       guard let self else { return }
-      if self.launched[name] === process {
-        self.launched[name] = nil
-        self.launchedOptions[name] = nil
-      }
+      guard self.launches[home]?[name]?.process === process else { return }
+      self.launches[home]?[name] = nil
+      if self.launches[home]?.isEmpty == true { self.launches[home] = nil }
+      guard self.context.paths.home == home else { return }
       await self.refresh()
       let normal: Set<Int32> = [0, 128 + SIGINT, 128 + SIGTERM, 128 + SIGKILL]
       if !normal.contains(code) {
@@ -344,12 +453,16 @@ final class VMLibrary {
     refreshSoon(after: .milliseconds(500))
   }
 
-  /// `tart suspend` (macOS guests started with `--suspendable`).
+  /// `tart suspend` (VMs started with `--suspendable`; Linux VMs also need Tart 2.42 and a
+  /// machine identifier).
   func suspend(_ name: String) {
+    let problems = suspendProblems(of: name)
     guard canSuspend(name) else {
       navigation.show(
         title: "“\(name)” can't be suspended",
-        message: "Only macOS VMs started with “Suspendable” enabled can be suspended; Tart would otherwise stop the VM. Turn it on in Run Options and restart the VM.")
+        message: problems.isEmpty
+          ? "Only VMs started with “Suspendable” enabled can be suspended; Tart would otherwise stop the VM. Turn it on in Run Options and restart the VM."
+          : problems.joined(separator: "\n"))
       return
     }
     jobs.run(.suspend(name: name)) { [weak self] job in
@@ -382,7 +495,9 @@ final class VMLibrary {
     let commandLine = "\(context.quotedExecutable) exec -i -t \(ShellQuoting.quote(name)) \(shell)"
     do {
       try TerminalLauncher.open(
-        commandLine: commandLine, title: name, tartDirectory: Self.terminalTartDirectory(for: context.environment))
+        commandLine: commandLine, title: name,
+        tartDirectory: Self.terminalTartDirectory(for: context.environment),
+        tartHome: Self.terminalTartHome(for: context.environment))
     } catch {
       navigation.show(error: error, title: "Couldn't open Terminal")
     }
@@ -392,6 +507,13 @@ final class VMLibrary {
   /// Tartelette manages isn't on the user's `PATH`.
   nonisolated static func terminalTartDirectory(for environment: TartEnvironment?) -> URL? {
     environment?.executable.deletingLastPathComponent()
+  }
+
+  /// The Tart inventory (`TART_HOME`) the app uses, exported explicitly in Terminal scripts: a
+  /// `TART_HOME` set by the user's shell must not point `tart` at another inventory — and at a
+  /// homonymous VM there.
+  nonisolated static func terminalTartHome(for environment: TartEnvironment?) -> URL? {
+    environment?.paths.home
   }
 
   /// Resolves the VM's IP and opens `ssh <user>@<ip>` in Terminal.
@@ -487,11 +609,20 @@ final class VMLibrary {
     }
   }
 
-  /// `tart set`; refreshes the cached configuration afterwards.
+  /// `tart set`; refreshes the cached configuration and verifies the change landed in
+  /// `config.json` (the MAC address and the display, with or without a `@ppi` density).
   func applySettings(_ options: SetOptions) async throws {
+    let client = context.client
     try await perform(.set(options))
-    if let config = try? context.client?.configuration(of: options.name) {
-      configs[options.name] = config
+    guard client === context.client else { throw JobError.failed("Tart changed while saving. Check the original VM.") }
+    let readBack = try? client?.configuration(of: options.name)
+    if let readBack { configs[options.name] = readBack }
+    guard let readBack else {
+      throw JobError.failed("Tartelette couldn't re-read the VM's configuration after saving it.")
+    }
+    let mismatches = SetVerification.problems(applied: options, readBack: readBack)
+    guard mismatches.isEmpty else {
+      throw JobError.failed(mismatches.joined(separator: " "))
     }
   }
 

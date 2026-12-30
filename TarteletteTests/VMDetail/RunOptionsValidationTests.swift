@@ -33,11 +33,13 @@ struct NetworkValidatorsTests {
 @Suite("Run options validation")
 struct RunOptionsValidationTests {
   private func issues(
-    _ configure: (inout RunOptions) -> Void, os: VMOperatingSystem = .macOS, softnet: SoftnetState = .ready
+    _ configure: (inout RunOptions) -> Void, os: VMOperatingSystem = .macOS, softnet: SoftnetState = .ready,
+    suspendProblems: [String] = []
   ) -> [RunOptionsIssue] {
     var options = RunOptions(name: "vm")
     configure(&options)
-    return RunOptionsValidation.issues(for: RunProfile(options: options), os: os, softnet: softnet)
+    return RunOptionsValidation.issues(
+      for: RunProfile(options: options), os: os, softnet: softnet, suspendProblems: suspendProblems)
   }
 
   @Test func provisioningValuesWithCommasBlockSaving() {
@@ -63,15 +65,38 @@ struct RunOptionsValidationTests {
     #expect(errors(issues({ _ in }, os: .linux)).isEmpty)
   }
 
+  @MainActor @Test func previewRequiresAValidStandaloneCommand() {
+    var options = RunOptions(name: "vm")
+    options.vsockSocketPorts = [8080]
+    #expect(RunCommandPreview(options: options, hasErrors: !options.isLaunchable).commandLine == nil)
+    options.vsockSocketPorts = [4052]
+    #expect(RunCommandPreview(options: options, hasErrors: false).commandLine == "tart run vm --vsock-socket 4052")
+    options.network = .localSocket(peer: "/tmp/peer.sock")
+    #expect(RunCommandPreview(options: options, hasErrors: false).commandLine == nil)
+  }
+
   @Test func systemKeysNeedTartsWindow() {
     #expect(!errors(issues { $0.captureSystemKeys = true; $0.display = .headless }).isEmpty)
     #expect(errors(issues { $0.captureSystemKeys = true }).isEmpty)
   }
 
-  @Test func suspendableIsMacOnlyAndNeedsInputDevices() {
-    #expect(!errors(issues({ $0.suspendable = true }, os: .linux)).isEmpty)
+  @Test func suspendableNeedsItsInputDevices() {
     #expect(!errors(issues { $0.suspendable = true; $0.noKeyboard = true }).isEmpty)
     #expect(errors(issues { $0.suspendable = true }).isEmpty)
+  }
+
+  @Test func linuxSuspendFollowsTartAndTheVM() {
+    // A Linux VM everything checks out for: no error.
+    #expect(errors(issues({ $0.suspendable = true }, os: .linux)).isEmpty)
+    // Tart rejects the input devices --suspendable drops on every platform, not just macOS.
+    #expect(!errors(issues({ $0.suspendable = true; $0.noPointer = true }, os: .linux)).isEmpty)
+    // Whatever keeps the VM from being suspended (old Tart, a VM without a machine identifier)
+    // blocks the launch, the same way the macOS-only rule used to.
+    let found = issues(
+      { $0.suspendable = true }, os: .linux,
+      suspendProblems: ["Suspending Linux VMs needs Tart 2.42 or later. Update Tart in Settings."])
+    #expect(!errors(found).isEmpty)
+    #expect(found.contains { $0.message.contains("2.42") })
   }
 
   @Test func osSpecificFlags() {
@@ -107,6 +132,13 @@ struct RunOptionsValidationTests {
     let unprivileged = issues({ $0.network = softnet }, softnet: .unprivileged)
     #expect(errors(unprivileged).isEmpty)
     #expect(unprivileged.contains { $0.severity == .warning })
+  }
+
+  @Test func localSocketPeerIsCheckedAtSaveTime() {
+    // Empty, relative and missing peers are errors; a real owned socket passes.
+    #expect(!errors(issues { $0.network = .localSocket(peer: "") }).isEmpty)
+    #expect(!errors(issues { $0.network = .localSocket(peer: "peer.sock") }).isEmpty)
+    #expect(!errors(issues { $0.network = .localSocket(peer: "/private/tmp/no-such-peer.sock") }).isEmpty)
   }
 
   @Test func missingSoftnetPointsAtTheTapTartComesFrom() {

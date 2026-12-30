@@ -41,18 +41,22 @@ let package = Package(
     .executableTarget(name: "TarteletteMCPServer", dependencies: [
       "TarteletteMCP", .product(name: "MCP", package: "swift-sdk"),
     ]),
+    // Linux VM templates: creates a VM from the Ubuntu image and provisions it with a recipe.
+    .target(name: "TarteletteTemplates", dependencies: ["TarteletteCore", "TarteletteCLI", "TarteletteGuest"]),
     // Managed Tart: release feed, download, verification and installation. The only module with
     // network code; not part of the umbrella module and never linked by the MCP helper.
     .target(name: "TarteletteInstall", dependencies: ["TarteletteCore", "TarteletteCLI"]),
     // Umbrella module imported by the app.
     .target(name: "TarteletteKit", dependencies: [
       "TarteletteCore", "TarteletteCLI", "TarteletteMetrics", "TarteletteGuest", "TarteletteAgents",
+      "TarteletteTemplates",
     ]),
     .testTarget(name: "TarteletteCoreTests", dependencies: ["TarteletteCore"]),
     .testTarget(name: "TarteletteCLITests", dependencies: ["TarteletteCLI"]),
     .testTarget(name: "TarteletteMetricsTests", dependencies: ["TarteletteMetrics"]),
     .testTarget(name: "TarteletteGuestTests", dependencies: ["TarteletteGuest"]),
     .testTarget(name: "TarteletteAgentsTests", dependencies: ["TarteletteAgents"]),
+    .testTarget(name: "TarteletteTemplatesTests", dependencies: ["TarteletteTemplates", "TarteletteCLI", "TarteletteCore"]),
     .testTarget(name: "TarteletteInstallTests", dependencies: ["TarteletteInstall", "TarteletteCLI", "TarteletteCore"]),
     .testTarget(name: "TarteletteMCPTests", dependencies: [
       "TarteletteMCP", "TarteletteAgents", .product(name: "MCP", package: "swift-sdk"),

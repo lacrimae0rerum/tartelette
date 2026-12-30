@@ -138,7 +138,8 @@ extension AgentToolbox {
       record(tool, vm: vm, outcome: .ok, detail: result.detail)
       return result.value
     } catch {
-      record(tool, vm: vm, outcome: error is AgentDenial ? .denied : .failed, detail: error.localizedDescription)
+      let denied = error is AgentDenial
+      record(tool, vm: vm, outcome: denied ? .denied : .failed, detail: denied ? "Access denied" : "Operation failed")
       throw error
     }
   }
@@ -195,7 +196,8 @@ extension AgentToolbox {
   /// written doesn't change its result.
   private func record(_ tool: AgentTool, vm: String?, outcome: AgentAuditEntry.Outcome, detail: String) {
     let entry = AgentAuditEntry(
-      client: clientName, tool: tool.rawValue, vm: vm.map { String($0.prefix(128)) }, outcome: outcome, detail: detail)
+      client: clientName, tool: tool.rawValue, vm: vm.flatMap { Self.isValidVMName($0) ? String($0.prefix(128)) : nil },
+      outcome: outcome, detail: detail)
     try? AgentAuditLog(file: agentPaths.auditLogFile).record(entry)
   }
 }

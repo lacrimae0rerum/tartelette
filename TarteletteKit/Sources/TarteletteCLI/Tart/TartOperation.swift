@@ -99,6 +99,11 @@ public final class TartOperation: Sendable {
       )
     )
 
+    if let error = command.launchRequirement {
+      continuation.yield(.finished(exitCode: error.exitCode, message: error.message))
+      continuation.finish()
+      return
+    }
     do {
       try child.start { status in
         let message: String? = state.withLock { state in
@@ -138,6 +143,41 @@ public final class TartOperation: Sendable {
   public func terminate() {
     state.withLock { $0.cancelled = true }
     child.send(SIGTERM)
+  }
+
+  /// How `stop(within:)` ended the command's process.
+  public enum Stop: Sendable, Equatable {
+    /// It had already exited, or exited after `cancel()`'s SIGINT.
+    case stopped
+    /// It ignored SIGINT and was killed with SIGTERM or SIGKILL.
+    case forced
+    /// It survived SIGKILL within the grace given: it may still be running.
+    case stillRunning
+  }
+
+  /// Ends the command and waits, bounded, until its process is gone: `cancel()`'s SIGINT first
+  /// (a cooperating Tart cleans up), then SIGTERM and finally SIGKILL, each with `grace` to take
+  /// effect. `cancel()` alone can leave the process behind — one that ignores SIGINT outlives
+  /// its consumer task, and its exit can't be observed through `events` anymore, so this polls
+  /// the process instead. Harmless when the process has already exited.
+  public func stop(within grace: Duration) async -> Stop {
+    guard isRunning else { return .stopped }
+    cancel()
+    if await exited(within: grace) { return .stopped }
+    terminate()
+    if await exited(within: grace) { return .forced }
+    child.send(SIGKILL)
+    return await exited(within: grace) ? .forced : .stillRunning
+  }
+
+  /// Polls until the process exits or `grace` runs out. Call from a task that won't be
+  /// cancelled while waiting: a cancelled task's `Task.sleep` returns without sleeping.
+  private func exited(within grace: Duration) async -> Bool {
+    let deadline = ContinuousClock.now + grace
+    while isRunning && ContinuousClock.now < deadline {
+      try? await Task.sleep(for: .milliseconds(20))
+    }
+    return !isRunning
   }
 
   /// Waits for the operation to finish and returns its exit code and diagnostic.

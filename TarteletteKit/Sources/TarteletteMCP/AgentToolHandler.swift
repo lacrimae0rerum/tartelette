@@ -13,14 +13,31 @@ struct AgentVMList: Codable, Sendable, Equatable {
 /// Failures the agent can act on (refusals by the user's settings, tool errors, unreadable
 /// settings, a missing Tart, invalid arguments) come back as tool results with `isError` set and
 /// the message as text, so the agent reads them; only an unknown tool is a protocol error.
+///
+/// Every call to a known tool lands in the agent audit log exactly once: the toolbox records the
+/// calls that reach it, and the handler records the ones that fail before that — invalid
+/// arguments, or a toolbox that couldn't be built (e.g. Tart missing) — with the client's name,
+/// the tool and a fixed failure category only. Arguments are never recorded: they failed validation,
+/// so they can't be trusted and may hold secrets. An unknown tool is a protocol error, not a
+/// tool call, so it isn't recorded.
 public struct AgentToolHandler: Sendable {
   /// Builds the toolbox for one call. Throwing (e.g. `AgentToolError.tartNotFound`) fails the call.
   public typealias ToolboxFactory = @Sendable () throws -> any AgentToolProviding
 
   let makeToolbox: ToolboxFactory
+  /// The agent audit log for calls that fail before their toolbox exists; nil records nothing.
+  let auditLogFile: URL?
+  /// The agent client's name, recorded with pre-toolbox failures.
+  let clientName: String?
 
-  public init(makeToolbox: @escaping ToolboxFactory) {
+  public init(
+    makeToolbox: @escaping ToolboxFactory,
+    auditLogFile: URL? = nil,
+    clientName: String? = nil
+  ) {
     self.makeToolbox = makeToolbox
+    self.auditLogFile = auditLogFile
+    self.clientName = clientName
   }
 
   /// Runs one tool call.
@@ -34,14 +51,40 @@ public struct AgentToolHandler: Sendable {
     progress: (@Sendable (Double) -> Void)? = nil
   ) async throws -> CallTool.Result {
     guard let tool = AgentTool(rawValue: name) else { throw MCPError.invalidParams("Unknown tool: \(name)") }
+    let checkedArguments: AgentToolArguments
+    let toolbox: any AgentToolProviding
     do {
-      let arguments = try AgentToolArguments(arguments, for: AgentToolCatalog.definition(for: tool))
-      return try Self.result(try await run(tool, arguments, on: try makeToolbox(), progress: progress))
+      checkedArguments = try AgentToolArguments(arguments, for: AgentToolCatalog.definition(for: tool))
+      toolbox = try makeToolbox()
     } catch {
       if error is CancellationError || Task.isCancelled { throw CancellationError() }
-      return CallTool.Result(
-        content: [.text(text: error.localizedDescription, annotations: nil, _meta: nil)], isError: true)
+      // Validation errors may quote arbitrary argument names. Never log the raw error.
+      recordPreToolboxFailure(of: tool, error)
+      return failureResult(error)
     }
+    do {
+      return try Self.result(try await run(tool, checkedArguments, on: toolbox, progress: progress))
+    } catch {
+      if error is CancellationError || Task.isCancelled { throw CancellationError() }
+      // The call reached the toolbox, which records its outcome itself; recording here too would
+      // duplicate the entry.
+      return failureResult(error)
+    }
+  }
+
+  private func failureResult(_ error: any Error) -> CallTool.Result {
+    CallTool.Result(
+      content: [.text(text: error.localizedDescription, annotations: nil, _meta: nil)], isError: true)
+  }
+
+  /// One `failed` entry for a call that never reached the toolbox. Like the toolbox's own
+  /// recording, a log that can't be written doesn't change the call's result.
+  private func recordPreToolboxFailure(of tool: AgentTool, _ error: any Error) {
+    guard let auditLogFile else { return }
+    let detail = error as? AgentToolError == .tartNotFound
+      ? AgentToolError.tartNotFound.localizedDescription : "Request rejected before execution"
+    try? AgentAuditLog(file: auditLogFile).record(
+      AgentAuditEntry(client: clientName, tool: tool.rawValue, outcome: .failed, detail: detail))
   }
 
   private func run(

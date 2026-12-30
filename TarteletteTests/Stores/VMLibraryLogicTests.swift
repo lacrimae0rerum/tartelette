@@ -98,4 +98,17 @@ struct VMLibraryLogicTests {
     #expect(VMLibrary.terminalTartDirectory(for: homebrew)?.path == "/opt/homebrew/bin")
     #expect(VMLibrary.terminalTartDirectory(for: nil) == nil)
   }
+
+  @Test func terminalLaunchesExportTheInventoryTheAppUses() {
+    // A TART_HOME set in the user's shell must not point Terminal's `tart` at another inventory
+    // (and at another VM with the same name); the app's home is exported explicitly.
+    let custom = TartEnvironment(
+      executable: URL(fileURLWithPath: "/opt/homebrew/bin/tart"),
+      paths: TartPaths(home: URL(fileURLWithPath: "/Volumes/Tart's Home/Inventory A", isDirectory: true)))
+    #expect(VMLibrary.terminalTartHome(for: custom)?.path == "/Volumes/Tart's Home/Inventory A")
+    // The default home is exported too: the shell may still set TART_HOME to another inventory.
+    let standard = TartEnvironment(executable: URL(fileURLWithPath: "/opt/homebrew/bin/tart"))
+    #expect(VMLibrary.terminalTartHome(for: standard) == TartPaths.resolve().home)
+    #expect(VMLibrary.terminalTartHome(for: nil) == nil)
+  }
 }

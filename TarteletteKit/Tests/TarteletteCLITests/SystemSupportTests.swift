@@ -144,12 +144,12 @@ struct SystemSupportTests {
   }
 
   /// Runs `script` as Terminal would, without Terminal, and returns what its command printed.
-  private func runTerminalScript(_ script: URL, home: URL) throws -> String {
+  private func runTerminalScript(_ script: URL, home: URL, environment: [String: String] = [:]) throws -> String {
     let shell = Process()
     shell.executableURL = URL(fileURLWithPath: "/bin/zsh")
     shell.arguments = [script.path]
     // No TERM: `clear` complains on stderr and the script goes on.
-    shell.environment = ["PATH": "/usr/bin:/bin", "HOME": home.path]
+    shell.environment = ["PATH": "/usr/bin:/bin", "HOME": home.path].merging(environment) { _, extra in extra }
     let output = Pipe()
     shell.standardOutput = output
     shell.standardError = FileHandle.nullDevice
@@ -183,5 +183,30 @@ struct SystemSupportTests {
     let script = try TerminalLauncher.makeScript(commandLine: "/usr/bin/printenv PATH", title: "PATH", directory: directory)
 
     #expect(try runTerminalScript(script, home: directory) == "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+  }
+
+  @Test func terminalScriptExportsTheAppsTartHomeOverTheShells() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tartelette-term-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    // The inventory path can hold any character; the shell's TART_HOME must not win.
+    let tartHome = URL(fileURLWithPath: "/Volumes/Tart's Homes/Inventory A", isDirectory: true)
+    let script = try TerminalLauncher.makeScript(
+      commandLine: "/usr/bin/printenv TART_HOME", title: "TART_HOME", directory: directory, tartHome: tartHome)
+
+    #expect(
+      try runTerminalScript(script, home: directory, environment: ["TART_HOME": "/some/other/inventory"])
+        == "/Volumes/Tart's Homes/Inventory A")
+  }
+
+  @Test func terminalScriptWithoutATartHomeInheritsTheShells() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tartelette-term-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let script = try TerminalLauncher.makeScript(
+      commandLine: "/usr/bin/printenv TART_HOME", title: "TART_HOME", directory: directory)
+
+    // Without an explicit inventory (no `tart` involved, e.g. an SSH launch) the shell keeps its own.
+    #expect(
+      try runTerminalScript(script, home: directory, environment: ["TART_HOME": "/some/other/inventory"])
+        == "/some/other/inventory")
   }
 }

@@ -51,6 +51,8 @@ nonisolated enum NewVMTab: String, CaseIterable, Identifiable, Hashable, Sendabl
   case macOS
   /// `tart create --linux`.
   case linux
+  /// Clone the Ubuntu base image and set it up with a recipe (Docker or k3s).
+  case template
   /// `tart import <file.tvm>`.
   case importArchive
 
@@ -61,6 +63,7 @@ nonisolated enum NewVMTab: String, CaseIterable, Identifiable, Hashable, Sendabl
     case .image: "From Image"
     case .macOS: "macOS"
     case .linux: "Linux"
+    case .template: "Template"
     case .importArchive: "Import"
     }
   }

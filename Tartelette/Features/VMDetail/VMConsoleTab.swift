@@ -125,15 +125,37 @@ final class ConsoleSession {
   }
 }
 
-/// Console sessions by VM name.
+/// Console sessions by VM identity, not by name: the Tart inventory the VM is listed in (its
+/// `TART_HOME`), plus the VM directory's fingerprint. A VM recreated under the same name — or a
+/// homonymous VM in another inventory — starts a fresh session and never picks up another VM's
+/// commands or output, while renaming a VM keeps its output, because the renamed directory keeps
+/// its fingerprint. A VM whose directory no longer exists keeps a session under its name until a
+/// new directory reuses it.
 @MainActor
 enum ConsoleSessions {
-  private static var sessions: [String: ConsoleSession] = [:]
+  private static var sessions: [Key: ConsoleSession] = [:]
 
-  static func session(for name: String) -> ConsoleSession {
-    if let session = sessions[name] { return session }
+  struct Key: Hashable {
+    let inventory: String
+    let fingerprint: String?
+    /// The VM's name, used only when its directory has no fingerprint (it doesn't exist).
+    let name: String?
+
+    init(inventory: String, fingerprint: String?, fallbackName: String) {
+      self.inventory = inventory
+      self.fingerprint = fingerprint
+      self.name = fingerprint == nil ? fallbackName : nil
+    }
+  }
+
+  static func session(for name: String, paths: TartPaths) -> ConsoleSession {
+    let key = Key(
+      inventory: paths.home.path,
+      fingerprint: VMFingerprint.of(vmNamed: name, paths: paths),
+      fallbackName: name)
+    if let session = sessions[key] { return session }
     let session = ConsoleSession()
-    sessions[name] = session
+    sessions[key] = session
     return session
   }
 }
@@ -144,7 +166,7 @@ struct VMConsoleTab: View {
   @Environment(AppModel.self) private var model
 
   var body: some View {
-    let session = ConsoleSessions.session(for: vm.name)
+    let session = ConsoleSessions.session(for: vm.name, paths: model.context.paths)
     let os = model.library.os(of: vm.name)
     let status = model.clipboard.agentStatus(for: vm.name)
 
@@ -168,6 +190,7 @@ struct VMConsoleTab: View {
         ConsoleOutput(session: session)
         Divider()
         ConsoleInput(vm: vm, os: os, session: session)
+          .id(ObjectIdentifier(session))
       }
     }
   }

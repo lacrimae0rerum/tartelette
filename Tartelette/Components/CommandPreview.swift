@@ -21,6 +21,7 @@ struct CommandPreview: View {
       Text(commandLine)
         .font(.system(.callout, design: .monospaced))
         .textSelection(.enabled)
+        .id(commandLine)  // Refresh the selectable text’s accessibility value when the draft changes.
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
       if let runInTerminal {
