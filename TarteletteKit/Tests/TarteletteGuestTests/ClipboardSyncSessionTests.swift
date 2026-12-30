@@ -308,6 +308,7 @@ struct ClipboardSyncSessionTests {
     // A genuine guest change still comes through.
     try linux.own("text/plain", Data("typed in the guest".utf8))
     #expect(await waitUntil { host.string(forType: .string) == "typed in the guest" })
-    #expect(log.receivedCount == 1)
+    // The collector consumes the event asynchronously after the pasteboard write.
+    #expect(await waitUntil { log.receivedCount == 1 })
   }
 }

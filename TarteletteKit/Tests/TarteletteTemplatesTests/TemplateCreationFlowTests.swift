@@ -99,11 +99,9 @@ struct TemplateCreationFlowTests {
     let task = Task {
       try await harness.provisioner.create(.docker, named: "dev", authorizedKey: Self.key, events: harness.events.record)
     }
-    // Cancel mid-recipe, not on a clock: wait until the recipe is actually running first.
-    let deadline = ContinuousClock.now + .seconds(20)
-    while !harness.tart.calls.contains(where: { $0.hasPrefix("exec dev recipe") }) && ContinuousClock.now < deadline {
-      try await Task.sleep(for: .milliseconds(50))
-    }
+    defer { task.cancel() }
+    let running = try await harness.tart.waitForRecipe()
+    #expect(running)
     task.cancel()
 
     await #expect(throws: CancellationError.self) { try await task.value }

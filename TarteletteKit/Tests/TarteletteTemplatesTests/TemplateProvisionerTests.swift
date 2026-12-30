@@ -161,10 +161,10 @@ struct TemplateProvisionerTests {
     try harness.tart.setFlag("agent-answers")
     try harness.tart.setFlag("recipe-hangs")
 
-    let started = ContinuousClock.now
     let error = await #expect(throws: TemplateProvisionError.self) {
-      try await harness.provisioner.create(.docker, named: "dev", authorizedKey: Self.key)
+      try await harness.provisioner.create(.docker, named: "dev", authorizedKey: Self.key, events: harness.events.record)
     }
+    let started = try #require(harness.events.recipeStart)
     #expect(error == .recipeTimedOut(vm: "dev", seconds: 1, localStop: .stopped))
     #expect(ContinuousClock.now - started < .seconds(10))
     try await Task.sleep(for: .milliseconds(300))
@@ -181,10 +181,10 @@ struct TemplateProvisionerTests {
     try harness.tart.setFlag("recipe-hangs")
     try harness.tart.setFlag("recipe-ignores-int")
 
-    let started = ContinuousClock.now
     let error = await #expect(throws: TemplateProvisionError.self) {
-      try await harness.provisioner.create(.docker, named: "dev", authorizedKey: Self.key)
+      try await harness.provisioner.create(.docker, named: "dev", authorizedKey: Self.key, events: harness.events.record)
     }
+    let started = try #require(harness.events.recipeStart)
     guard case .recipeTimedOut(let vm, let seconds, let localStop) = error else {
       Issue.record("unexpected \(String(describing: error))")
       return
@@ -210,9 +210,11 @@ struct TemplateProvisionerTests {
     try harness.tart.setFlag("recipe-hangs")
     try harness.tart.setFlag("recipe-ignores-int")
 
-    let started = ContinuousClock.now
     let task = Task { try await harness.provisioner.create(.docker, named: "dev", authorizedKey: Self.key) }
-    try await Task.sleep(for: .milliseconds(500))
+    defer { task.cancel() }
+    let running = try await harness.tart.waitForRecipe()
+    #expect(running)
+    let started = ContinuousClock.now
     task.cancel()
 
     await #expect(throws: CancellationError.self) { try await task.value }
@@ -293,8 +295,17 @@ private final class EventRecorder: @unchecked Sendable {
   private let lock = NSLock()
   private var events: [TemplateProvisioner.Event] = []
 
+  // The recipe deadline excludes cloning, boot and guest-agent polling.
+  private var provisioningStarted: ContinuousClock.Instant?
+  var recipeStart: ContinuousClock.Instant? { lock.withLock { provisioningStarted } }
+
   var record: @Sendable (TemplateProvisioner.Event) -> Void {
-    { [self] event in lock.withLock { events.append(event) } }
+    { [self] event in
+      lock.withLock {
+        if case .phase(.provisioning) = event { provisioningStarted = .now }
+        events.append(event)
+      }
+    }
   }
 
   private var all: [TemplateProvisioner.Event] { lock.withLock { events } }

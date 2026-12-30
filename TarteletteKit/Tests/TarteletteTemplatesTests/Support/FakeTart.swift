@@ -69,6 +69,16 @@ struct FakeTart {
     return kill(pid, 0) == 0
   }
 
+  /// Wait for the child to install its signal handlers before testing cancellation.
+  func waitForRecipe() async throws -> Bool {
+    let deadline = ContinuousClock.now + .seconds(20)
+    while !isAlive("recipe") {
+      guard ContinuousClock.now < deadline else { return false }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    return true
+  }
+
   static let script = #"""
     #!/bin/bash
     D="$FAKE_TART_DIR"
@@ -117,7 +127,12 @@ struct FakeTart {
         [[ "$*" == *docker-ce* ]] && template=docker
         [[ "$*" == *get.k3s.io* ]] && template=k3s
         log "exec $vm recipe $template key=${*: -2:1}"
-        if [ -f "$D/recipe-hangs" ]; then echo $$ > "$D/pid-recipe"; echo $$ >> "$D/pids"; [ -f "$D/recipe-ignores-int" ] && trap '' INT; exec sleep 20; fi
+        if [ -f "$D/recipe-hangs" ]; then
+          [ -f "$D/recipe-ignores-int" ] && trap '' INT
+          echo $$ >> "$D/pids"
+          echo $$ > "$D/pid-recipe"
+          exec sleep 20
+        fi
         [ -f "$D/recipe-stdout" ] && cat "$D/recipe-stdout"
         [ -f "$D/recipe-stderr" ] && cat "$D/recipe-stderr" >&2
         exit "$(cat "$D/recipe-exit" 2>/dev/null || echo 0)"
