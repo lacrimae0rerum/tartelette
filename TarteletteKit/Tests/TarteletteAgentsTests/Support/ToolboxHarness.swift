@@ -130,7 +130,6 @@ struct ToolboxHarness {
   }
 
   func remove() {
-    tart.killLaunchedVMs()
     directory.remove()
   }
 }

@@ -7,7 +7,7 @@ import TarteletteCore
 ///
 /// `list` reports every directory in `$TART_HOME/vms` (state from `state-<name>`, `stopped` by
 /// default) followed by one OCI cache entry. `clone`, `delete` and `stop` change the VM
-/// directories and states; `run` marks the VM running and stays alive for ten seconds.
+/// directories and states; `run` stays alive until the harness is removed or its owner exits.
 struct FakeTart {
   /// Holds the recorded calls and the files that steer the script.
   let directory: URL
@@ -62,14 +62,6 @@ struct FakeTart {
     }
   }
 
-  /// Kills the `run` processes the script started.
-  func killLaunchedVMs() {
-    let text = (try? String(contentsOf: directory.appendingPathComponent("launched.pids"), encoding: .utf8)) ?? ""
-    for line in text.split(separator: "\n") {
-      if let pid = Int32(line) { kill(pid, SIGKILL) }
-    }
-  }
-
   static let script = #"""
     #!/bin/bash
     D="$FAKE_TART_DIR"
@@ -98,8 +90,8 @@ struct FakeTart {
           exit 1
         fi
         echo running > "$D/state-$2"
-        echo $$ >> "$D/launched.pids"
-        exec sleep 10
+        # A wall-clock deadline can expire while the test's virtual clock is paused.
+        while [ -d "$D" ] && kill -0 "$PPID" 2>/dev/null; do sleep 0.5; done
         ;;
       stop)
         [ -f "$D/stop-kills" ] && kill -9 "$(cat "$D/stop-kills")"

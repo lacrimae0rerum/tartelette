@@ -6,7 +6,7 @@ import TarteletteCore
 /// line per invocation and acts on a temporary `TART_HOME`.
 ///
 /// `clone` creates the VM directory and prints progress (or hangs with `clone-hangs`); `run` marks
-/// the VM running and stays alive; `exec … true` answers once `agent-answers` exists; any other
+/// the VM running and stays alive; `exec … true` requires a running VM and `agent-answers`; any other
 /// `exec` is the recipe (logged as `exec <vm> recipe <docker|k3s> key=<key>`, prints `recipe-stdout`
 /// / `recipe-stderr`, exits with `recipe-exit`, or hangs with `recipe-hangs`, ignoring SIGINT when
 /// `recipe-ignores-int` exists) or the kubeconfig read (prints `kubeconfig`).
@@ -53,7 +53,7 @@ struct FakeTart {
     }
   }
 
-  /// Kills the processes `run` and a hanging recipe left behind.
+  /// Kills processes left by a hanging clone or recipe.
   func killLeftovers() {
     let text = (try? String(contentsOf: directory.appendingPathComponent("pids"), encoding: .utf8)) ?? ""
     for line in text.split(separator: "\n") {
@@ -108,14 +108,16 @@ struct FakeTart {
         echo "booting $2"
         if [ -f "$D/run-fails" ]; then echo "Error: the virtual machine failed to start" >&2; exit 1; fi
         echo running > "$D/state-$2"
-        echo $$ >> "$D/pids"
-        exec sleep 20
+        while [ -d "$D" ] && kill -0 "$PPID" 2>/dev/null; do sleep 0.5; done
         ;;
       exec)
         vm=$2; shift 2
         if [ "$*" = true ]; then
-          log "exec $vm ready"
-          [ -f "$D/agent-answers" ] && exit 0
+          if [[ -f "$D/agent-answers" && -f "$D/state-$vm" && $(<"$D/state-$vm") == running ]]; then
+            log "exec $vm ready"
+            exit 0
+          fi
+          log "exec $vm not-ready"
           echo "Error: failed to connect to the guest agent" >&2; exit 1
         fi
         if [[ "$*" == *"/etc/rancher/k3s/k3s.yaml"* ]]; then
