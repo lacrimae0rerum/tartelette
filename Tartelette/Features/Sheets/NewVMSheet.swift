@@ -3,8 +3,9 @@ import SwiftUI
 import TarteletteKit
 import UniformTypeIdentifiers
 
-/// Creates a VM four ways: clone an OCI image (`tart clone`), install macOS from an IPSW or create
-/// an empty Linux VM (`tart create`), or import a `.tvm` archive (`tart import`).
+/// Creates a VM five ways: clone an OCI image (`tart clone`), install macOS from an IPSW or create
+/// an empty Linux VM (`tart create`), set one up from a template (`TemplateProvisioner`), or
+/// import a `.tvm` archive (`tart import`).
 struct NewVMSheet: View {
   let initialTab: NewVMTab
   var imageReference: String? = nil
@@ -17,6 +18,8 @@ struct NewVMSheet: View {
   @State private var mac = MacOSForm()
   @State private var linux = LinuxForm()
   @State private var archive = ImportForm()
+  @State private var template = TemplateForm()
+  @State private var templateFlow = TemplateCreation()
   @State private var isWorking = false
   @State private var errorMessage: String?
   @State private var prepared = false
@@ -32,11 +35,12 @@ struct NewVMSheet: View {
       title: tab == .importArchive ? "Import Virtual Machine" : "New Virtual Machine",
       subtitle: subtitle,
       systemImage: systemImage,
-      commandLine: previewLine,
+      commandLine: tab == .template ? templatePreviewLine : previewLine,
       primaryTitle: primaryTitle,
-      isPrimaryDisabled: command == nil || problem != nil,
-      isWorking: isWorking,
-      errorMessage: errorMessage,
+      isPrimaryDisabled: isPrimaryDisabled,
+      isWorking: isWorking || templateFlow.isWorking,
+      errorMessage: tab == .template ? templateFlow.failureMessage : errorMessage,
+      onCancel: { if templateFlow.isWorking { templateFlow.cancel() } else { dismiss() } },
       onPrimary: submit
     ) {
       Picker("Source", selection: $tab) {
@@ -45,6 +49,7 @@ struct NewVMSheet: View {
         }
       }
       .pickerStyle(.segmented)
+      .disabled(templateFlow.isWorking || isWorking)
       .labelsHidden()
       .fixedSize()
       .frame(maxWidth: .infinity)
@@ -54,10 +59,13 @@ struct NewVMSheet: View {
       case .image: ImageTab(form: $image)
       case .macOS: MacOSTab(form: $mac)
       case .linux: LinuxTab(form: $linux)
+      case .template: TemplateTab(form: $template, flow: templateFlow)
       case .importArchive: ImportTab(form: $archive)
       }
     }
     .frame(width: 640, height: sheetHeight)
+    .interactiveDismissDisabled(templateFlow.isWorking)
+    .onDisappear { templateFlow.cancel() }
     .onAppear(perform: prepare)
     .onChange(of: tab) { errorMessage = nil }
     // SwiftUI may reuse this view when another New VM route replaces the presented one.
@@ -75,6 +83,7 @@ struct NewVMSheet: View {
     case .image: 660
     case .macOS: 580
     case .linux: 560
+    case .template: 640
     case .importArchive: 430
     }
   }
@@ -84,6 +93,7 @@ struct NewVMSheet: View {
     case .image: "Download a ready-made image and create a VM from it."
     case .macOS: "Install macOS from a restore image (IPSW)."
     case .linux: "Create an empty Linux VM and install from an ISO."
+    case .template: "Clone the Ubuntu image and set the VM up with a recipe."
     case .importArchive: "Create a VM from a file made with “tart export”."
     }
   }
@@ -93,6 +103,7 @@ struct NewVMSheet: View {
     case .image: "square.stack.3d.down.right"
     case .macOS: "apple.logo"
     case .linux: "server.rack"
+    case .template: "wand.and.stars"
     case .importArchive: "square.and.arrow.down"
     }
   }
@@ -102,6 +113,10 @@ struct NewVMSheet: View {
     case .image: isCached(image.reference) ? "Create" : "Download & Create"
     case .macOS: "Install macOS"
     case .linux: "Create"
+    case .template:
+      templateFlow.isWorking ? "Setting Up…"
+        : templateFlow.failureMessage != nil ? "Try Again"
+        : "Create & Set Up"
     case .importArchive: "Import"
     }
   }
@@ -119,6 +134,9 @@ struct NewVMSheet: View {
       return preview ? "<\(placeholder)>" : nil
     }
     switch tab {
+    case .template:
+      // Several `tart` commands, not one: the tab previews its own line and gates itself.
+      return nil
     case .image:
       guard let reference = value(image.reference, "image"), let name = value(image.name, "name") else { return nil }
       let overwrite = image.replaceExisting && model.library.vm(named: name) != nil
@@ -137,9 +155,24 @@ struct NewVMSheet: View {
     }
   }
 
+  private var templatePreviewLine: String? {
+    guard problem == nil, !templateFlow.canRetry(template.selection, name: template.name, paths: model.context.paths)
+    else { return nil }
+    return TartCommand.clone(CloneOptions(source: LinuxTemplate.baseImageReference, newName: template.name)).commandLine
+  }
+
+  /// The Template tab gates itself: it also needs an explicitly chosen key destination.
+  private var isPrimaryDisabled: Bool {
+    if tab == .template { return templateFlow.stopUnconfirmed || problem != nil || template.keyDestination == nil || model.context.client == nil }
+    return command == nil || problem != nil
+  }
+
   /// The first blocking problem of the current tab.
   private var problem: String? {
     switch tab {
+    case .template:
+      let retry = templateFlow.canRetry(template.selection, name: template.name, paths: model.context.paths)
+      return model.library.problemWithNewName(template.name, allowExisting: retry)
     case .image:
       if case .custom = image.choice, let issue = ReferenceValidation.problem(with: image.customReference) { return issue }
       return nameProblem(image.name, replacing: image.replaceExisting)
@@ -184,33 +217,41 @@ struct NewVMSheet: View {
     image.name = model.library.uniqueName(basedOn: ReferenceValidation.suggestedLocalName(for: image.reference))
     mac.name = model.library.uniqueName(basedOn: "macos")
     linux.name = model.library.uniqueName(basedOn: "linux")
+    template.name = model.library.uniqueName(basedOn: template.selection.rawValue)
     archive.name = model.library.uniqueName(basedOn: "imported")
   }
 
   private func submit() {
-    guard let command, problem == nil else { return }
+    guard problem == nil else { return }
     errorMessage = nil
     let library = model.library
     let navigation = model.navigation
 
     switch tab {
+    case .template:
+      startTemplateSetup()
+      return
     case .image:
+      guard let command else { return }
       let name = image.name
       let title = "Get \(image.catalogImage?.displayName ?? image.reference)"
       library.performInBackground(command, title: title) { navigation.show(name) }
       navigation.selection = .activity
       dismiss()
     case .macOS:
+      guard let command else { return }
       let name = mac.name
       library.performInBackground(command, title: "Install macOS in “\(name)”") { navigation.show(name) }
       navigation.selection = .activity
       dismiss()
     case .importArchive:
+      guard let command else { return }
       let name = archive.name
       library.performInBackground(command, title: "Import “\(name)”") { navigation.show(name) }
       navigation.selection = .activity
       dismiss()
     case .linux:
+      guard let command else { return }
       let name = linux.name
       let iso = linux.isoPath
       isWorking = true
@@ -230,6 +271,23 @@ struct NewVMSheet: View {
           errorMessage = error.localizedDescription
         }
       }
+    }
+  }
+
+  private func startTemplateSetup() {
+    guard problem == nil, let keyDestination = template.keyDestination, let client = model.context.client else { return }
+    let name = template.name
+    let navigation = model.navigation
+    templateFlow.start(
+      template: template.selection,
+      name: name,
+      keyDestination: keyDestination,
+      client: client,
+      logDirectory: model.library.logFile(for: name).deletingLastPathComponent()
+    ) { name in
+      guard model.context.paths.home == client.environment.paths.home else { return }
+      navigation.show(name, tab: .overview)
+      dismiss()
     }
   }
 }

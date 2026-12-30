@@ -132,13 +132,17 @@ public struct GuestMetricsCollector: Sendable {
   }
 
   /// Busy share between two `/proc/stat` `cpu` lines.
+  ///
+  /// Linux already counts `guest` (and `guest_nice`) time inside `user` (and `nice`), so fields 8
+  /// and 9 are left out of the totals: adding them back would count guest time twice under
+  /// nested virtualization.
   static func parseProcStat(_ first: String, _ second: String) -> Double? {
     func fields(_ line: String) -> [UInt64] { line.split(separator: " ").dropFirst().compactMap { UInt64($0) } }
     let a = fields(first)
     let b = fields(second)
     guard a.count >= 4, b.count == a.count else { return nil }
     let idle = { (values: [UInt64]) in Checked.sum([values[3], values.count > 4 ? values[4] : 0]) }
-    guard let sumA = Checked.sum(a), let sumB = Checked.sum(b), let idleA = idle(a), let idleB = idle(b) else {
+    guard let sumA = Checked.sum(Array(a.prefix(8))), let sumB = Checked.sum(Array(b.prefix(8))), let idleA = idle(a), let idleB = idle(b) else {
       return nil
     }
     let total = Double(sumB - min(sumB, sumA))

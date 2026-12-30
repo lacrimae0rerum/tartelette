@@ -117,6 +117,10 @@ public struct RunOptions: Sendable, Hashable, Codable {
     case softnet(SoftnetOptions)
     /// `--net-host`
     case hostOnly
+    /// `--net-fd`: a local Unix datagram socket Tartelette creates at launch time and connects to
+    /// an explicit local peer the user chose. The profile keeps the peer path, never a file
+    /// descriptor number: those only exist inside the launched process.
+    case localSocket(peer: String)
   }
 
   public struct SoftnetOptions: Sendable, Hashable, Codable {
@@ -290,6 +294,9 @@ public struct RunOptions: Sendable, Hashable, Codable {
   public var rosettaTag: String?
   public var serial: Bool
   public var serialPath: String?
+  /// Guest vsock ports exposed as Unix sockets in the VM's directory via the repeatable
+  /// `--vsock-socket` flag (Tart 2.43+, macOS 14+ host). Nil or empty: off, argv unchanged.
+  public var vsockSocketPorts: [UInt32]?
   public var noAudio: Bool
   public var noUSBAccessories: Bool
   public var noClipboard: Bool
@@ -313,6 +320,7 @@ public struct RunOptions: Sendable, Hashable, Codable {
     rosettaTag: String? = nil,
     serial: Bool = false,
     serialPath: String? = nil,
+    vsockSocketPorts: [UInt32]? = nil,
     noAudio: Bool = false,
     noUSBAccessories: Bool = false,
     noClipboard: Bool = false,
@@ -335,6 +343,7 @@ public struct RunOptions: Sendable, Hashable, Codable {
     self.rosettaTag = rosettaTag
     self.serial = serial
     self.serialPath = serialPath
+    self.vsockSocketPorts = vsockSocketPorts
     self.noAudio = noAudio
     self.noUSBAccessories = noUSBAccessories
     self.noClipboard = noClipboard
@@ -359,8 +368,15 @@ public struct RunOptions: Sendable, Hashable, Codable {
     }
     if showWindowWithVNC, display == .vnc || display == .vncExperimental { args.append("--graphics") }
 
-    if serial { args.append("--serial") }
-    if let serialPath, !serialPath.isEmpty { args += ["--serial-path", serialPath] }
+    // `--serial` and `--serial-path` are mutually exclusive: Tart 2.43+ rejects both with
+    // exit code 64 before it even looks for the VM (2.40.1 still accepted them). The console
+    // wins, and the saved path stays in the profile so it returns when the console is off.
+    if serial {
+      args.append("--serial")
+    } else if let serialPath, !serialPath.isEmpty {
+      args += ["--serial-path", serialPath]
+    }
+    for port in vsockPorts { args += ["--vsock-socket", String(port)] }
     if noAudio { args.append("--no-audio") }
     if noUSBAccessories { args.append("--no-usb-accessories") }
     if noClipboard { args.append("--no-clipboard") }
@@ -381,6 +397,12 @@ public struct RunOptions: Sendable, Hashable, Codable {
       if !softnet.block.isEmpty { args += ["--net-softnet-block", softnet.block.joined(separator: ",")] }
       if !softnet.expose.isEmpty { args += ["--net-softnet-expose", softnet.expose.joined(separator: ",")] }
     case .hostOnly: args.append("--net-host")
+    case .localSocket:
+      // Only the launcher knows the descriptor number, and it's only valid inside the spawned
+      // process, so it's added by `arguments(netFileDescriptor:)`. A plain `arguments` therefore
+      // describes a run without the flag — callers must not present it as a copy-pasteable
+      // command while this mode is selected.
+      break
     }
 
     if !rootDisk.isDefault { args += ["--root-disk-opts", rootDisk.argument] }
@@ -394,13 +416,28 @@ public struct RunOptions: Sendable, Hashable, Codable {
     return args
   }
 
+  /// The launch argv, with `--net-fd <descriptor>` appended for the local-socket network mode.
+  ///
+  /// The descriptor is only valid inside the process `RunningVMProcess.spawn` builds, so only the
+  /// launcher may call this with a number. `arguments` (no flag) is what previews show.
+  public func arguments(netFileDescriptor: Int32?) -> [String] {
+    var args = arguments
+    if case .localSocket = network, let netFileDescriptor {
+      args += ["--net-fd", String(netFileDescriptor)]
+    }
+    return args
+  }
+
+  /// Ports set in `vsockSocketPorts`, with nil treated as "off" (the default).
+  public var vsockPorts: [UInt32] { vsockSocketPorts ?? [] }
+
   /// Problems that `arguments` can't express faithfully, as user-facing messages.
   ///
   /// `arguments` never emits a corrupted option list: values Tart couldn't parse (for example a
   /// provisioning password containing a comma) are left out. Callers must therefore check this
   /// list and refuse to launch while it isn't empty, rather than starting the VM without them.
   public var validationProblems: [String] {
-    [provisioning?.problem].compactMap { $0 }
+    [provisioning?.problem].compactMap { $0 } + VsockSockets.portProblems(for: vsockPorts)
   }
 
   /// Whether `arguments` carries every option faithfully (`validationProblems` is empty).
@@ -420,13 +457,18 @@ public struct SetOptions: Sendable, Hashable {
   public var name: String
   public var cpuCount: Int?
   public var memoryMB: UInt64?
-  /// `WIDTHxHEIGHT[pt|px]`. Tart overwrites the unit every time, so include it to keep it.
+  /// `WIDTHxHEIGHT[pt|px][@ppi]`. Tart overwrites the whole display field every time, so include
+  /// the unit — and, for macOS pixels, the density — to keep them. `@ppi` needs Tart 2.43+.
   public var display: String?
   /// true → `--display-refit`, false → `--no-display-refit`.
   ///
-  /// Tart resets `displayRefit` to "unset" on every `set` that omits both flags, so callers should
-  /// carry the current value from `config.json` to preserve it.
+  /// Tart before 2.41.0 resets `displayRefit` to "unset" on every `set` that omits both flags;
+  /// 2.41.0 and later keep the saved value instead (and offer no flag to unset it again), so
+  /// callers should carry the current value from `config.json` either way.
   public var displayRefit: Bool?
+  /// `--mac <address>`: a unicast MAC address, stored verbatim. Mutually exclusive with
+  /// `--random-mac` — Tart rejects a `set` that passes both, so callers set one or the other.
+  public var macAddress: String?
   public var randomMAC: Bool
   public var randomSerial: Bool
   /// Replace the disk contents with the image at this path.
@@ -440,6 +482,7 @@ public struct SetOptions: Sendable, Hashable {
     memoryMB: UInt64? = nil,
     display: String? = nil,
     displayRefit: Bool? = nil,
+    macAddress: String? = nil,
     randomMAC: Bool = false,
     randomSerial: Bool = false,
     diskPath: String? = nil,
@@ -450,6 +493,7 @@ public struct SetOptions: Sendable, Hashable {
     self.memoryMB = memoryMB
     self.display = display
     self.displayRefit = displayRefit
+    self.macAddress = macAddress
     self.randomMAC = randomMAC
     self.randomSerial = randomSerial
     self.diskPath = diskPath
@@ -464,6 +508,7 @@ public struct SetOptions: Sendable, Hashable {
     if let memoryMB { args += ["--memory", String(memoryMB)] }
     if let display, !display.isEmpty { args += ["--display", display] }
     if let displayRefit { args.append(displayRefit ? "--display-refit" : "--no-display-refit") }
+    if let macAddress, !macAddress.isEmpty { args += ["--mac", macAddress] }
     if randomMAC { args.append("--random-mac") }
     if randomSerial { args.append("--random-serial") }
     if let diskPath, !diskPath.isEmpty { args += ["--disk", diskPath] }

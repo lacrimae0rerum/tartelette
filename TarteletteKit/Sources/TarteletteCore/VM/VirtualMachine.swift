@@ -125,6 +125,10 @@ public struct VMConfigFile: Sendable, Hashable, Codable {
     public var width: Int
     public var height: Int
     public var unit: String?
+    /// Tart 2.43+ and macOS guests only: the display's pixel density in pixels per inch,
+    /// carried in `--display` as the `@ppi` suffix. `tart set --display` replaces the whole
+    /// display field, so the density survives only when the argument carries it back.
+    public var pixelsPerInch: Int?
   }
 
   public var version: Int?
@@ -138,6 +142,9 @@ public struct VMConfigFile: Sendable, Hashable, Codable {
   public var display: Display?
   public var displayRefit: Bool?
   public var diskFormat: String?
+  /// Tart ≥ 2.42: the base64 `VZGenericMachineIdentifier.dataRepresentation` of a Linux VM,
+  /// which suspending and resuming need. Nil for macOS VMs and Linux VMs created before Tart 2.42.
+  public var machineIdentifier: String?
 
   public var operatingSystem: VMOperatingSystem { VMOperatingSystem(tartValue: os) }
 }

@@ -8,8 +8,8 @@ import TarteletteCore
 /// `clone` creates the VM directory and prints progress (or hangs with `clone-hangs`); `run` marks
 /// the VM running and stays alive; `exec … true` answers once `agent-answers` exists; any other
 /// `exec` is the recipe (logged as `exec <vm> recipe <docker|k3s> key=<key>`, prints `recipe-stdout`
-/// / `recipe-stderr`, exits with `recipe-exit`, or hangs with `recipe-hangs`) or the kubeconfig read
-/// (prints `kubeconfig`).
+/// / `recipe-stderr`, exits with `recipe-exit`, or hangs with `recipe-hangs`, ignoring SIGINT when
+/// `recipe-ignores-int` exists) or the kubeconfig read (prints `kubeconfig`).
 struct FakeTart {
   let directory: URL
   let environment: TartEnvironment
@@ -117,7 +117,7 @@ struct FakeTart {
         [[ "$*" == *docker-ce* ]] && template=docker
         [[ "$*" == *get.k3s.io* ]] && template=k3s
         log "exec $vm recipe $template key=${*: -2:1}"
-        if [ -f "$D/recipe-hangs" ]; then echo $$ > "$D/pid-recipe"; echo $$ >> "$D/pids"; exec sleep 20; fi
+        if [ -f "$D/recipe-hangs" ]; then echo $$ > "$D/pid-recipe"; echo $$ >> "$D/pids"; [ -f "$D/recipe-ignores-int" ] && trap '' INT; exec sleep 20; fi
         [ -f "$D/recipe-stdout" ] && cat "$D/recipe-stdout"
         [ -f "$D/recipe-stderr" ] && cat "$D/recipe-stderr" >&2
         exit "$(cat "$D/recipe-exit" 2>/dev/null || echo 0)"

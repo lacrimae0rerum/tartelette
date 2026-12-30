@@ -27,14 +27,21 @@ public final class RunningVMProcess: Sendable {
   /// The rendered command line (secrets masked).
   public let commandLine: String
   public let launchedAt: Date
+  /// Runs once the process has exited and been reaped — transport teardown lives here so the
+  /// `--net-fd` socket is only unlinked when it is really dead.
+  private let onExit: (@Sendable () -> Void)?
   private let state = Locked(State())
 
-  private init(pid: Int32, vmName: String, logFile: URL, commandLine: String, launchedAt: Date) {
+  private init(
+    pid: Int32, vmName: String, logFile: URL, commandLine: String, launchedAt: Date,
+    onExit: (@Sendable () -> Void)?
+  ) {
     self.pid = pid
     self.vmName = vmName
     self.logFile = logFile
     self.commandLine = commandLine
     self.launchedAt = launchedAt
+    self.onExit = onExit
   }
 
   /// The exit code once the process has exited (128 + signal when it was killed).
@@ -62,7 +69,9 @@ public final class RunningVMProcess: Sendable {
     environment: [String: String],
     logFile: URL,
     commandLine: String,
-    vmName: String
+    vmName: String,
+    inheritedFile: (source: Int32, target: Int32)? = nil,
+    onExit: (@Sendable () -> Void)? = nil
   ) throws -> RunningVMProcess {
     let fileManager = FileManager.default
     try fileManager.createDirectory(at: logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -83,6 +92,15 @@ public final class RunningVMProcess: Sendable {
     posix_spawn_file_actions_addopen(&fileActions, 0, "/dev/null", O_RDONLY, 0)
     posix_spawn_file_actions_adddup2(&fileActions, logDescriptor, 1)
     posix_spawn_file_actions_adddup2(&fileActions, logDescriptor, 2)
+    // POSIX_SPAWN_CLOEXEC_DEFAULT closes everything except descriptors the file actions set,
+    // so dup2 is what punches the inherited socket through — and only to `target`, a number
+    // nothing else in the child can already occupy (0–2 are stdin/stdout/stderr above).
+    if let inheritedFile {
+      let result = posix_spawn_file_actions_adddup2(&fileActions, inheritedFile.source, inheritedFile.target)
+      guard result == 0 else {
+        throw TartError(command: commandLine, exitCode: -1, message: String(cString: strerror(result)))
+      }
+    }
 
     var attributes: posix_spawnattr_t?
     posix_spawnattr_init(&attributes)
@@ -111,7 +129,8 @@ public final class RunningVMProcess: Sendable {
     }
 
     let process = RunningVMProcess(
-      pid: pid, vmName: vmName, logFile: logFile, commandLine: commandLine, launchedAt: launchedAt)
+      pid: pid, vmName: vmName, logFile: logFile, commandLine: commandLine, launchedAt: launchedAt,
+      onExit: onExit)
     process.monitorExit()
     return process
   }
@@ -182,6 +201,7 @@ public final class RunningVMProcess: Sendable {
   private func finish(_ code: Int32) {
     let (waiters, source) = state.withLock { state -> ([CheckedContinuation<Int32, Never>], (any DispatchSourceProcess)?) in
       guard state.exitCode == nil else { return ([], nil) }
+      onExit?()  // Finish transport cleanup before publishing the exit code.
       state.exitCode = code
       defer {
         state.waiters.removeAll()

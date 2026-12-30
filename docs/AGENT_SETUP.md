@@ -1,5 +1,8 @@
 # Set up Tartelette's MCP server
 
+> [Tartelette 1.1.0](https://github.com/lacrimae0rerum/tartelette/releases/tag/v1.1.0) includes the MCP server and **Settings › Agents**.
+> Agent access is off by default. Only the user can enable it and share VMs.
+
 This guide is for AI agents. Follow it when your user asks you to set up Tartelette, or when you
 meet Tartelette for the first time. Work through the steps in order; each one ends with a check.
 People can read the [README](https://github.com/lacrimae0rerum/tartelette/blob/main/README.en.md#ai-agents-mcp)
@@ -25,11 +28,18 @@ and stop them, run commands in them, read and write their files, and clone dispo
 | Works while the Tartelette app is closed | Give anything inside a VM a way to control the Mac |
 | Applies the user's settings on every call | Show you VMs the user didn't share |
 | Lets you delete the VMs you created | Let you delete any other VM |
-| Logs every call to `~/Library/Logs/Tartelette/agents.log` | Log commands' standard input or file contents |
+| Records known tool calls when the audit log is writable | Record commands, standard input, file paths, contents or raw errors in new audit entries |
 
 The access levels limit what you can do **through these MCP tools**. An agent that also has a
 shell on the Mac could run `tart` directly, so the levels are guard rails that record the user's
 intent, not a security boundary. Respect them as the user's decision.
+
+The audit log is `~/Library/Logs/Tartelette/agents.log`. Each known tool call produces one
+entry when writable, including denied calls, invalid arguments and missing Tart. Unknown tools
+are protocol errors; transport errors and cancellation before execution are excluded. Entries
+contain time, client, operation, status, a validated VM name when available and result metadata.
+Client and VM names may be visible. This policy applies to new entries and does not sanitize
+older logs. A log write failure does not change a tool's result.
 
 ## Quick path
 
@@ -58,8 +68,8 @@ mdfind "kMDItemCFBundleIdentifier == 'io.github.lacrimae0rerum.Tartelette'"
 ```
 
 Use the copy in an Applications folder, not one on a mounted disk image (`/Volumes/…`). If
-Tartelette isn't installed, tell the user and point them to the
-[install steps](https://github.com/lacrimae0rerum/tartelette/blob/main/README.en.md#install).
+Tartelette isn't installed, or the copy is v1.0.0 and has no helper, tell the user and point
+them to [Tartelette 1.1.0](https://github.com/lacrimae0rerum/tartelette/releases/tag/v1.1.0).
 Below, replace `/Applications/Tartelette.app` with the path you found.
 
 ```bash
@@ -112,7 +122,11 @@ and verifies the official release. [Install Tart](https://github.com/lacrimae0re
 in the README also has the Homebrew commands. A Tart built from source reports `SNAPSHOT`, which
 the macOS guest agent rejects: use a released Tart.
 
-**Check:** the first command that answers prints 2.27 or later.
+**Check:** the first command that answers prints 2.27 or later. The compatibility matrix
+covers 2.40.1, 2.41.0, 2.41.1, 2.42.0 and 2.43.0 using Linux VMs without an OS; the minimum
+2.27 was not validated with an executable binary. Linux suspension needs a known release of
+2.42 or later and a valid machine identifier. MCP `start_vm` does not enable `--suspendable`;
+use the app's saved run profile if suspension is needed.
 
 ## 4. Register the server
 
@@ -172,6 +186,26 @@ You can't do this step: only the user can, in the Tartelette app.
 Suggest **Template** for a VM you should experiment in, and **Operate** only for a VM the user
 wants you to change directly. Changes apply on your next call: call `list_vms` again.
 
+## Templates and local sockets
+
+**Template** access in MCP means permission to clone a shared source VM with `create_sandbox`.
+It is separate from **New VM › Template**, the app's Docker/k3s setup flow. In that UI, the user
+chooses a destination for a new Ed25519 key without a passphrase. Only its public key goes to the
+guest. Retry is restricted to the clone created by that sheet with the same recipe and identity;
+it does not authorize provisioning an unrelated existing VM. Stopping setup keeps the VM and
+keys and may leave the recipe running inside the guest.
+
+The templates publish no Mac ports or services. The k3s kubeconfig stays in the guest and
+references its own `127.0.0.1:6443`; it is not exported or adapted for `kubectl` on the Mac.
+
+**Run Options › Vsock Sockets** is a separate opt-in app setting for Tart 2.43 or later.
+Tart creates local Unix sockets with mode 0600 in the VM directory, not TCP/UDP listeners on
+the Mac. Occupied paths, including residual sockets, are rejected and are not removed by
+Tartelette; automatic cleanup on exit or suspension is not guaranteed. The VM directory must
+be local, owned by the user and not writable by group/others. MCP `start_vm` uses fresh options
+and does not load these saved ports. See the [README](../README.en.md#local-vsock-sockets)
+for port and path limits.
+
 ## Work well
 
 - **Start with `list_vms`** in every session: it shows what you can use and at which level.
@@ -180,6 +214,11 @@ wants you to change directly. Changes apply on your next call: call `list_vms` a
 - **Start before you use.** Call `start_vm` with `wait: true` before `exec`, `read_file` or
   `write_file`, so the Tart Guest Agent is answering. `create_sandbox` with `start: true` doesn't
   wait.
+- **Know the launch options.** The app uses the VM's saved run profile. `start_vm` starts
+  headless with fresh default options; it does not read that profile, including its network,
+  shared folders, extra disks or clipboard options. `create_sandbox` with `start: true` uses the
+  same launch path. An already-running VM is left as it is. If a saved profile is required, ask
+  the user to start the VM in the app, then call `start_vm` with `wait: true`.
 - **`exec`** runs in a login shell (`/bin/sh -lc`). It times out after 120 s by default
   (`timeout_seconds`, up to 1800 s). Standard output and standard error are each cut at 256 KiB;
   `stdoutTruncated` and `stderrTruncated` say when. Run long tasks in the background and check on

@@ -15,7 +15,14 @@ struct TartUpdateRows: View {
         if presentation.isChecking {
           ProgressView().controlSize(.small)
         }
-        Button("Check for Updates") { installation.checkForUpdates() }
+        Button("Check for Updates") {
+          Task {
+            // The executable may have been replaced in place since Tartelette last looked (e.g.
+            // `brew upgrade`); re-read it so the check judges the version that is really installed.
+            await model.context.refreshInstallation()
+            installation.checkForUpdates()
+          }
+        }
         // Homebrew's Tart updates in Terminal; the managed copy is the secondary choice below.
         if let title = presentation.installTitle, presentation.upgradeCommand == nil {
           Button(title) { installation.installLatest() }

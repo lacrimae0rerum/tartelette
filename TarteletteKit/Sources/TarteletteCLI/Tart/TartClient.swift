@@ -25,6 +25,7 @@ public final class TartClient: Sendable {
   public func execute(_ command: TartCommand, standardInput: Data? = nil, timeout: Duration? = nil) async throws
     -> CommandOutput
   {
+    if let error = command.launchRequirement { throw error }
     let isRun = if case .run = command { true } else { false }
     let request = ProcessRequest(
       executable: environment.executable,
@@ -99,16 +100,49 @@ public final class TartClient: Sendable {
   ///
   /// The VM keeps running if the app quits. Control it afterwards with `send(_:toVM:)` or
   /// `tart stop`, which work for any running VM no matter who started it.
+  ///
+  /// With the `.localSocket` network mode, a Unix datagram socket is created here, connected to
+  /// the user's local peer and handed to Tart as `--net-fd`. The socket is torn down when the
+  /// process exits; if the app quits first, the running Tart keeps the frames flowing until it
+  /// stops.
   public func launch(_ options: RunOptions, logFile: URL) throws -> RunningVMProcess {
+    if let problem = options.validationProblems.first {
+      throw TartError(command: "tart run", exitCode: TartExitCode.usageError, message: problem)
+    }
+    // Before the process exists, refuse socket paths Tart would unlink or fail to bind on.
+    try VsockSockets.preflight(vmDirectory: environment.paths.vmDirectory(options.name), ports: options.vsockPorts)
     let command = TartCommand.run(options)
-    return try RunningVMProcess.spawn(
+
+    var netSocket: LocalDatagramSocket?
+    if case .localSocket(let peer) = options.network {
+      let peerPath = (peer as NSString).expandingTildeInPath
+      do {
+        netSocket = try LocalDatagramSocket(peerPath: peerPath)
+      } catch {
+        throw TartError(command: command.commandLine, exitCode: TartExitCode.failure, message: "\(error)")
+      }
+    }
+    defer { netSocket?.cleanup() }  // On success ownership moves to the process's exit hook.
+
+    let arguments = options.arguments(netFileDescriptor: netSocket.map { _ in LocalDatagramSocket.inheritedDescriptor })
+    // The rendered line masks secrets like `TartCommand.commandLine` does; unlike other modes
+    // it includes `--net-fd 3`, which is only a truthful record of what ran, not a reusable
+    // command.
+    let commandLine = "tart " + ShellQuoting.join(
+      options.redacted.arguments(netFileDescriptor: netSocket.map { _ in LocalDatagramSocket.inheritedDescriptor }))
+
+    let process = try RunningVMProcess.spawn(
       executable: environment.executable,
-      arguments: command.arguments,
+      arguments: arguments,
       environment: ProcessEnvironment.merged(environment.variables(forRun: true), removing: ["CI"]),
       logFile: logFile,
-      commandLine: command.commandLine,
-      vmName: options.name
+      commandLine: commandLine,
+      vmName: options.name,
+      inheritedFile: netSocket.map { (source: $0.fileDescriptor, target: LocalDatagramSocket.inheritedDescriptor) },
+      onExit: netSocket.map { socket in { @Sendable in socket.cleanup() } }
     )
+    netSocket = nil
+    return process
   }
 
   /// Sends a control signal to the `tart run` process that holds the VM's lock.
@@ -157,5 +191,17 @@ public final class TartClient: Sendable {
     }
     capabilityCache.withLock { $0 = capabilities }
     return capabilities
+  }
+}
+
+extension TartCommand {
+  // Plain execution cannot attach descriptors or run the socket collision checks.
+  var launchRequirement: TartError? {
+    guard case .run(let options) = self else { return nil }
+    if options.vsockPorts.isEmpty {
+      guard case .localSocket = options.network else { return nil }
+    }
+    return TartError(command: commandLine, exitCode: TartExitCode.usageError,
+                     message: "Socket options require TartClient.launch(_:logFile:).")
   }
 }

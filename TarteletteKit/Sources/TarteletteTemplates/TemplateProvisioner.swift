@@ -23,9 +23,12 @@ public enum TemplateProvisionError: Error, Sendable, Equatable, LocalizedError {
   case guestAgentTimeout(vm: String, seconds: Int)
   /// The recipe exited non-zero; `message` is its error output.
   case recipeFailed(vm: String, exitCode: Int32, message: String)
-  case recipeTimedOut(vm: String, seconds: Int)
+  /// The recipe exceeded its deadline. `localStop` is how its local `tart exec` process was
+  /// ended; whether the recipe stopped inside the guest isn't known.
+  case recipeTimedOut(vm: String, seconds: Int, localStop: TartOperation.Stop)
   /// The recipe exited 0 without its ready line, e.g. because the connection to the guest dropped.
   case recipeIncomplete(vm: String)
+  case localStopUnconfirmed
   case kubeconfigUnreadable(vm: String, detail: String)
 
   public var errorDescription: String? {
@@ -38,9 +41,10 @@ public enum TemplateProvisionError: Error, Sendable, Equatable, LocalizedError {
     case .recipeFailed(let vm, let exitCode, let message):
       "Setting up “\(vm)” failed (exit code \(exitCode))"
         + (message.isEmpty ? "." : ":\n\(message)") + "\n\nThe VM was kept: provision it again or delete it."
-    case .recipeTimedOut(let vm, let seconds):
-      "Setting up “\(vm)” didn't finish within \(Self.duration(seconds)). Check the VM's internet connection, "
-        + "then provision it again: it continues where it stopped."
+    case .recipeTimedOut(let vm, let seconds, let localStop):
+      Self.timedOutMessage(vm: vm, seconds: seconds, localStop: localStop)
+    case .localStopUnconfirmed:
+      "The setup command may still be running. Check both this Mac and the guest before another attempt."
     case .recipeIncomplete(let vm):
       "Setting up “\(vm)” stopped before it finished. Provision it again: it continues where it stopped."
     case .kubeconfigUnreadable(let vm, let detail):
@@ -50,6 +54,21 @@ public enum TemplateProvisionError: Error, Sendable, Equatable, LocalizedError {
 
   private static func duration(_ seconds: Int) -> String {
     seconds >= 120 ? "\(seconds / 60) minutes" : "\(seconds) seconds"
+  }
+
+  /// The deadline message separates what was confirmed (the local `tart exec` was ended) from
+  /// what wasn't (the recipe inside the guest): ending the local process doesn't reach the VM.
+  private static func timedOutMessage(vm: String, seconds: Int, localStop: TartOperation.Stop) -> String {
+    let local =
+      switch localStop {
+      case .stopped: "The local command stopped on request."
+      case .forced: "The local command ignored the stop request and was terminated."
+      case .stillRunning: "The local command didn't stop and may still be running."
+      }
+    return "Setting up “\(vm)” didn't finish within \(duration(seconds)). \(local) "
+      + "Stopping the local command doesn't stop the recipe inside the guest: whether it ended "
+      + "there is unknown. The VM was kept. Check its internet connection, then provision it "
+      + "again: the recipe continues where it stopped."
   }
 }
 
@@ -64,17 +83,22 @@ public struct TemplateProvisioner: Sendable {
     public var recipe: Duration
     /// How long the recipe itself waits for Docker or the k3s node.
     public var recipeReadinessSeconds: Int
+    /// How long each stop signal gets to end the recipe's `tart exec` before escalating:
+    /// SIGINT (Tart cleans up), then SIGTERM, then SIGKILL.
+    public var recipeStop: Duration
 
     public init(
       guestAgent: Duration = .seconds(180),
       pollInterval: Duration = .seconds(2),
       recipe: Duration = .seconds(20 * 60),
-      recipeReadinessSeconds: Int = TemplateScripts.defaultReadinessTimeoutSeconds
+      recipeReadinessSeconds: Int = TemplateScripts.defaultReadinessTimeoutSeconds,
+      recipeStop: Duration = .seconds(2)
     ) {
       self.guestAgent = guestAgent
       self.pollInterval = pollInterval
       self.recipe = recipe
       self.recipeReadinessSeconds = recipeReadinessSeconds
+      self.recipeStop = recipeStop
     }
   }
 
@@ -108,8 +132,7 @@ public struct TemplateProvisioner: Sendable {
     events: @escaping @Sendable (Event) -> Void = { _ in }
   ) async throws -> TemplateProvisioning {
     try await reportingCancellation {
-      events(.phase(.cloning))
-      try await clone(LinuxTemplate.baseImageReference, as: name, events: events)
+      try await cloneBase(named: name, events: events)
       return try await provision(template, vm: name, authorizedKey: authorizedKey, events: events)
     }
   }
@@ -117,16 +140,18 @@ public struct TemplateProvisioner: Sendable {
   /// Runs the recipe on an existing VM, starting it first when it isn't running. The recipe is
   /// idempotent, so this also continues a setup that failed or was interrupted.
   public func provision(
-    _ template: LinuxTemplate, vm name: String, authorizedKey: String,
+    _ template: LinuxTemplate, vm name: String, authorizedKey: String, includeKubeconfig: Bool = true,
     events: @escaping @Sendable (Event) -> Void = { _ in }
   ) async throws -> TemplateProvisioning {
     try await reportingCancellation {
+      try Task.checkCancellation()
       let launch = try await startIfNeeded(name, events: events)
       events(.phase(.waitingForGuestAgent))
       try await waitForGuestAgent(name, launch: launch)
+      try Task.checkCancellation()
       events(.phase(.provisioning))
       let user = try await runRecipe(template, on: name, authorizedKey: authorizedKey, events: events)
-      guard template == .k3s else { return TemplateProvisioning(user: user) }
+      guard template == .k3s, includeKubeconfig else { return TemplateProvisioning(user: user) }
       events(.phase(.readingKubeconfig))
       return TemplateProvisioning(user: user, kubeconfig: try await readKubeconfig(name))
     }
@@ -138,6 +163,7 @@ public struct TemplateProvisioner: Sendable {
     do {
       return try await body()
     } catch {
+      if case TemplateProvisionError.localStopUnconfirmed = error { throw error }
       if Task.isCancelled { throw CancellationError() }
       throw error
     }
@@ -145,8 +171,11 @@ public struct TemplateProvisioner: Sendable {
 
   // MARK: - Steps
 
-  private func clone(_ source: String, as name: String, events: @escaping @Sendable (Event) -> Void) async throws {
-    let operation = client.stream(.clone(CloneOptions(source: source, newName: name)))
+  /// Separate step for callers that bind retries to the identity of the newly cloned directory.
+  public func cloneBase(named name: String, events: @escaping @Sendable (Event) -> Void) async throws {
+    try Task.checkCancellation()
+    events(.phase(.cloning))
+    let operation = client.stream(.clone(CloneOptions(source: LinuxTemplate.baseImageReference, newName: name)))
     try await withTaskCancellationHandler {
       for await event in operation.events {
         switch event {
@@ -160,6 +189,12 @@ public struct TemplateProvisioner: Sendable {
           break
         }
       }
+      // A cancelled clone can also outlive its consumer when it ignores SIGINT (finding 20):
+      // don't return while the local process may still be running.
+      if Task.isCancelled, await stopRecipe(operation) == .stillRunning {
+        throw TemplateProvisionError.localStopUnconfirmed
+      }
+      try Task.checkCancellation()
     } onCancel: {
       operation.cancel()
     }
@@ -185,7 +220,7 @@ public struct TemplateProvisioner: Sendable {
     let logFile = logDirectory.appendingPathComponent("\(name).log")
     // Measured before launching: `tart run` can fail and write its error before `launch` returns.
     let logOffset = Self.size(of: logFile)
-    let process = try client.launch(RunOptions(name: name, display: .headless), logFile: logFile)
+    let process = try client.launch(RunOptions(name: name, display: .headless, noClipboard: true), logFile: logFile)
     return Launch(process: process, logOffset: logOffset)
   }
 
@@ -221,19 +256,31 @@ public struct TemplateProvisioner: Sendable {
     let operation = client.stream(.exec(ExecOptions(name: name, command: command)))
     let limit = timing.recipe
     // nil when the deadline passed first; cancelling the consumer interrupts `tart exec`.
-    let outcome: RecipeOutcome? = try await withThrowingTaskGroup(of: RecipeOutcome?.self) { group in
-      group.addTask { await Self.consume(operation, events: events) }
-      group.addTask {
-        try await Task.sleep(for: limit)
-        return nil
+    let outcome: RecipeOutcome?
+    do {
+      outcome = try await withThrowingTaskGroup(of: RecipeOutcome?.self) { group in
+        group.addTask { await Self.consume(operation, events: events) }
+        group.addTask {
+          try await Task.sleep(for: limit)
+          return nil
+        }
+        let first = try await group.next() ?? nil
+        group.cancelAll()
+        return first
       }
-      let first = try await group.next() ?? nil
-      group.cancelAll()
-      return first
+      try Task.checkCancellation()
+    } catch {
+      // A cancelled recipe mustn't be abandoned: a `tart exec` that ignores the SIGINT its
+      // consumer sent would keep running (finding 20). End it, bounded, before returning.
+      guard await stopRecipe(operation) != .stillRunning else { throw TemplateProvisionError.localStopUnconfirmed }
+      throw error
     }
-    try Task.checkCancellation()
     guard let outcome else {
-      throw TemplateProvisionError.recipeTimedOut(vm: name, seconds: Int(limit.components.seconds))
+      // The deadline isn't reported until the local process is confirmed gone: SIGINT was
+      // already sent by the consumer's handler; `stopRecipe` escalates when it's ignored.
+      let localStop = await stopRecipe(operation)
+      throw TemplateProvisionError.recipeTimedOut(
+        vm: name, seconds: Int(limit.components.seconds), localStop: localStop)
     }
     guard outcome.exitCode == 0 else {
       let message = outcome.message.flatMap { $0.isEmpty ? nil : $0 } ?? outcome.recentErrors.joined(separator: "\n")
@@ -241,6 +288,15 @@ public struct TemplateProvisioner: Sendable {
     }
     guard let user = outcome.user else { throw TemplateProvisionError.recipeIncomplete(vm: name) }
     return user
+  }
+
+  /// Ends the recipe's (or clone's) `tart` process and waits, bounded, until it's gone
+  /// (SIGINT → SIGTERM → SIGKILL). Runs detached because the provisioning task may already be
+  /// cancelled, and a cancelled task's `Task.sleep` returns without waiting (finding 20).
+  @discardableResult
+  private func stopRecipe(_ operation: TartOperation) async -> TartOperation.Stop {
+    let grace = timing.recipeStop
+    return await Task.detached(priority: .userInitiated) { await operation.stop(within: grace) }.value
   }
 
   private static func consume(_ operation: TartOperation, events: @Sendable (Event) -> Void) async -> RecipeOutcome {

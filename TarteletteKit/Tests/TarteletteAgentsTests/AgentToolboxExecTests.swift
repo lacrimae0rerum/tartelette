@@ -178,7 +178,7 @@ struct AgentToolboxExecTests {
 
   // MARK: Audit
 
-  @Test func execRecordsTheExitCodeAndCommandButNeverStandardInput() async throws {
+  @Test func execRecordsTheExitCodeWithoutCommandOrInput() async throws {
     let harness = try Self.harness(limits: AgentLimits(execTimeoutDefaultSeconds: 5))
     defer { harness.remove() }
     try harness.tart.addVM("dev", state: "running")
@@ -197,7 +197,8 @@ struct AgentToolboxExecTests {
     let entries = harness.auditEntries
     #expect(entries.map(\.tool) == ["exec", "exec"])
     #expect(entries.map(\.outcome) == [.ok, .failed])
-    #expect(entries.first?.detail == "exit 0: login")
+    #expect(entries.first?.detail == "exit 0")
+    #expect(!harness.auditLogText.contains("login"))
     #expect(!harness.auditLogText.contains(secret))
   }
 

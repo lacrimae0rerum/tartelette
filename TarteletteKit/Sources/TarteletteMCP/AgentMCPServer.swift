@@ -5,6 +5,8 @@ import MCP
 ///
 /// Every tool call builds its toolbox afresh with the agent client's name (from the `initialize`
 /// request), so the audit log records the client and settings changed in the app apply at once.
+/// With `auditLogFile` set, calls that fail before their toolbox exists (invalid arguments, a
+/// missing Tart) are recorded by the handler itself, so every call to a known tool is in the log.
 public struct AgentMCPServer: Sendable {
   /// Builds the toolbox for one tool call, given the agent client's name.
   public typealias ToolboxFactory = @Sendable (_ clientName: String?) throws -> any AgentToolProviding
@@ -22,10 +24,13 @@ public struct AgentMCPServer: Sendable {
 
   public let version: String
   let makeToolbox: ToolboxFactory
+  /// The agent audit log, so calls that fail before their toolbox exists are still recorded.
+  public let auditLogFile: URL?
 
-  public init(version: String, makeToolbox: @escaping ToolboxFactory) {
+  public init(version: String, makeToolbox: @escaping ToolboxFactory, auditLogFile: URL? = nil) {
     self.version = version
     self.makeToolbox = makeToolbox
+    self.auditLogFile = auditLogFile
   }
 
   /// Starts serving `transport`. The returned server runs until the transport's incoming messages
@@ -38,7 +43,8 @@ public struct AgentMCPServer: Sendable {
     await server.withMethodHandler(ListTools.self) { _ in ListTools.Result(tools: AgentToolCatalog.tools) }
     await server.withMethodHandler(CallTool.self) { [makeToolbox, weak server] parameters in
       let clientName = await client.name
-      let handler = AgentToolHandler { try makeToolbox(clientName) }
+      let handler = AgentToolHandler(
+        makeToolbox: { try makeToolbox(clientName) }, auditLogFile: auditLogFile, clientName: clientName)
       guard let token = parameters._meta?.progressToken else {
         return try await handler.call(parameters.name, arguments: parameters.arguments)
       }

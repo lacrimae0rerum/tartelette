@@ -92,6 +92,25 @@ struct TartCommandTests {
     #expect(SetOptions(name: "vm").hasChanges == false)
   }
 
+  @Test func setRendersAManualMACAddress() {
+    let options = SetOptions(name: "vm", macAddress: "6e:ea:20:d0:59:75")
+    #expect(options.arguments == ["set", "vm", "--mac", "6e:ea:20:d0:59:75"])
+    #expect(options.hasChanges)
+  }
+
+  @Test func setRendersBothMACOptionsFaithfully() {
+    // Tart rejects `--mac` and `--random-mac` together; the rendering mirrors what it receives,
+    // because excluding one is the caller's job (see ConfigurationDraft).
+    let options = SetOptions(name: "vm", macAddress: "6e:ea:20:d0:59:75", randomMAC: true)
+    #expect(options.arguments.contains("--mac"))
+    #expect(options.arguments.contains("--random-mac"))
+  }
+
+  @Test func setCarriesTheDisplayDensityInItsArgument() {
+    let options = SetOptions(name: "vm", display: "2880x1800px@144")
+    #expect(options.arguments == ["set", "vm", "--display", "2880x1800px@144"])
+  }
+
   @Test func loginNeverPutsPasswordInArguments() {
     let options = LoginOptions(host: "ghcr.io", username: "octocat", insecure: true)
     #expect(options.arguments == ["login", "ghcr.io", "--username", "octocat", "--password-stdin", "--insecure"])
@@ -147,5 +166,33 @@ struct TartCommandTests {
     #expect(VMNameValidation.problem(with: "") != nil)
     #expect(VMNameValidation.problem(with: "a/b") != nil)
     #expect(VMNameValidation.problem(with: "-x") != nil)
+  }
+
+  // MARK: Serial options (G-02)
+
+  @Test func runSerialConsoleWithoutTheSavedPath() {
+    var options = RunOptions(name: "vm")
+    options.serial = true
+    #expect(options.arguments == ["run", "vm", "--serial"])
+  }
+
+  @Test func runSerialPathWithoutTheConsole() {
+    var options = RunOptions(name: "vm")
+    options.serialPath = "/dev/ttys004"
+    #expect(options.arguments == ["run", "vm", "--serial-path", "/dev/ttys004"])
+  }
+
+  @Test func runConsoleAndPathNeverRenderTogether() throws {
+    // A profile saved before the mutual exclusion can hold both values. The console wins and the
+    // saved path is kept in the profile, so it comes back when the console is turned off — Tart
+    // 2.43+ exits with code 64 when argv carries both flags at once.
+    var options = RunOptions(name: "vm")
+    options.serial = true
+    options.serialPath = "/dev/ttys004"
+    #expect(options.arguments == ["run", "vm", "--serial"])
+    options.serial = false
+    #expect(options.arguments == ["run", "vm", "--serial-path", "/dev/ttys004"])
+    options.serialPath = ""
+    #expect(options.arguments == ["run", "vm"])
   }
 }

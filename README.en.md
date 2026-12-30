@@ -15,6 +15,9 @@ A native macOS companion app for [Tart](https://tart.run): create, run, configur
 monitor Tart virtual machines without the terminal — with live performance metrics and a
 clipboard that really works in both directions (text, rich text, images and files).
 
+> **[Download Tartelette 1.1.0](https://github.com/lacrimae0rerum/tartelette/releases/tag/v1.1.0) · build 2**
+> Before upgrading, [back up your profiles](#profiles-and-rollback). See the [changelog](CHANGELOG.md).
+
 Tartelette drives the `tart` executable you already have installed (or the one it installs for you
 when you ask), so everything it does is exactly what the CLI does. Every sheet shows the equivalent `tart …` command, ready to copy.
 
@@ -25,8 +28,8 @@ when you ask), so everything it does is exactly what the CLI does. Every sheet s
 | | Requirement | Details |
 |---|---|---|
 | **Mac** | Apple silicon (M1 or later) | Intel Macs aren't supported: Tart only runs on Apple silicon and the app ships for `arm64` only (on an Intel Mac, macOS says it isn't supported on this type of Mac). |
-| **macOS** | macOS 14 Sonoma or later | Tested on macOS 26.7 (Tahoe) and macOS 14.8 (Sonoma). On macOS 14, Tart can't be installed with Homebrew: install it from Tartelette or from its official download (see [Install Tart](#1-install-tart)), and Softnet networking isn't available. |
-| **Tart** | 2.27 or later | The clipboard bridge, the console and guest metrics use `tart exec`, added in Tart 2.27.0. Tested with Tart 2.40.1. |
+| **macOS** | macOS 14 Sonoma or later | Tested on macOS 26.7 (Tahoe) and macOS 14.8 (Sonoma). On macOS 14, Tart can't be installed with Homebrew: install it from its official download (or from Tartelette) (see [Install Tart](#1-install-tart)), and Softnet networking isn't available. |
+| **Tart** | 2.27 or later | The clipboard bridge, the console and guest metrics use `tart exec`, added in Tart 2.27.0. CLI compatibility checked with 2.40.1, 2.41.0, 2.41.1, 2.42.0 and 2.43.0 using Linux VMs without an OS. The 2.27 minimum was not validated with an executable binary. |
 | **Virtual machines** | macOS and Linux (`arm64`) | Apple allows at most two macOS VMs running at a time. |
 | **Inside the VM** | Tart Guest Agent | Needed for the clipboard, the console, guest metrics and the [AI agent](#ai-agents-mcp) tools. Preinstalled in the Cirrus Labs `*-base`, `*-xcode` and Linux images. On macOS, the clipboard also needs a logged-in user; on Linux, a desktop with `wl-clipboard` or `xclip`/`xsel`. |
 | **Building** (optional) | Xcode 26 or later | Only if you build it yourself: see [Build from source](#build-from-source). |
@@ -35,8 +38,8 @@ when you ask), so everything it does is exactly what the CLI does. Every sheet s
 
 ### 1. Install Tart
 
-**The easiest way is to let Tartelette install it.** If you don't have Tart, go on to steps 2 and
-3: when you open Tartelette, you'll see **Tart Isn't Installed** with an **Install Tart** button.
+Install Tart through Tartelette, Homebrew or the official download.
+If Tart is missing, open Tartelette and click **Install Tart** in **Tart Isn't Installed**.
 Tartelette downloads the official Tart release from GitHub (about 23 MB), checks its SHA-256 and
 that it's signed by Tart's developer (Cirrus Labs, team `9M2P8L4D89`), and keeps it, unmodified,
 in `~/Library/Application Support/Tartelette/Tart`. It doesn't need Homebrew, so it also serves
@@ -75,11 +78,11 @@ or later).
 
 ### 2. Download and install Tartelette
 
-1. Download **`Tartelette-1.0.0.dmg`** from the [latest release](https://github.com/lacrimae0rerum/tartelette/releases/latest).
+1. Download **`Tartelette-1.1.0.dmg`** from [v1.1.0](https://github.com/lacrimae0rerum/tartelette/releases/tag/v1.1.0).
 2. Open it and drag **Tartelette** to the **Applications** folder. Always open it from
    Applications, not from the disk image.
 
-The release also has `Tartelette-1.0.0.zip` (the same app) and `SHA256SUMS.txt` to
+The release also has `Tartelette-1.1.0.zip` (the same app) and `SHA256SUMS.txt` to
 [verify the download](#verify-the-download).
 
 ### 3. Open it for the first time
@@ -117,13 +120,13 @@ quarantined) or [build it yourself](#build-from-source) (what you build on your 
 
 ```bash
 cd ~/Downloads
-curl -fLO https://github.com/lacrimae0rerum/tartelette/releases/download/v1.0.0/Tartelette-1.0.0.zip
-curl -fLO https://github.com/lacrimae0rerum/tartelette/releases/download/v1.0.0/SHA256SUMS.txt
-shasum -a 256 -c SHA256SUMS.txt --ignore-missing   # should print: Tartelette-1.0.0.zip: OK
+curl -fLO https://github.com/lacrimae0rerum/tartelette/releases/download/v1.1.0/Tartelette-1.1.0.zip
+curl -fLO https://github.com/lacrimae0rerum/tartelette/releases/download/v1.1.0/SHA256SUMS.txt
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing   # should print: Tartelette-1.1.0.zip: OK
 
 # If you have an older version, quit it first: this replaces it.
 rm -rf /Applications/Tartelette.app
-ditto -x -k Tartelette-1.0.0.zip /Applications
+ditto -x -k Tartelette-1.1.0.zip /Applications
 open /Applications/Tartelette.app
 ```
 
@@ -144,6 +147,69 @@ Download the new version and replace the app in Applications (or repeat
 and saved passwords are kept. Because every downloaded version is a new copy without a Developer
 ID, macOS asks for the [first-launch step](#3-open-it-for-the-first-time) again and, if you saved
 passwords in Tartelette, may ask once to let the new version read them from the Keychain.
+
+### Profiles and rollback
+
+If you build from source, check the version before replacing the installed app.
+
+```bash
+/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build.noindex/Tartelette.app/Contents/Info.plist  # 1.1.0
+/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' build.noindex/Tartelette.app/Contents/Info.plist  # 2
+build.noindex/Tartelette.app/Contents/MacOS/tartelette-mcp --version  # tartelette-mcp 1.1.0
+```
+
+`make package` uses that version to create `dist/Tartelette-1.1.0.dmg`,
+`dist/Tartelette-1.1.0.zip` and `dist/SHA256SUMS.txt`. Names do not include the build number.
+Creating these files does not publish them.
+
+Before upgrading, quit Tartelette and keep the previous app and a copy of
+`~/Library/Application Support/Tartelette`, especially `profiles.json`. You do not need to delete
+old profiles to update. Check their saved options before starting a VM for the first time; the
+fields added by Tartelette 1.1.0 are optional. Keep the Tart version you were using as well.
+
+**If you saved a Local socket profile**, v1.0.0 cannot read the entire profiles file, including
+profiles for other VMs. Before opening v1.0.0, save your 1.1.0 settings separately and
+restore your previous `profiles.json` backup. Without a backup, change that mode in every
+affected profile in Tartelette 1.1.0 before downgrading. Check the selected network before
+starting each VM.
+
+To go back, quit Tartelette and clients using `tartelette-mcp`, replace the app with your previous
+copy and, if you need its previous settings, restore the saved data before opening it. Do not mix
+files from the two copies. Returning to the previous app does not undo data written by Tartelette 1.1.0,
+changes inside VMs or the Tart version. v1.0.0 also lacks MCP and the Tart manager;
+use the Tart copy you kept or install it manually. Older versions are not guaranteed to read new
+data without restoring your backup.
+
+### Compatibility in 1.1.0
+
+**Suspension.** Available for macOS and for Linux with a known Tart release of 2.42 or later
+and a valid machine identifier in the VM configuration. Older Linux VMs may lack it; clone them
+with a recent Tart before using suspension. The app only allows suspension when it knows the
+current process was started with compatible `--suspendable` options; changing a saved profile
+does not enable suspension for an existing process. To resume, the keyboard, pointer and
+trackpad must remain enabled.
+
+**Display.** On Tart 2.41 or later, **Automatic** cannot clear an explicit window-resizing
+setting. Choose **Resize with window** or **Keep fixed size**; the app reads the value back
+before confirming. An unidentified Tart version uses the same restriction. When editing a
+macOS pixel resolution, the app preserves an existing `@ppi` density only with a known Tart
+release of 2.43 or later. It blocks that edit when it cannot preserve the density. A CPU-only
+or memory-only change does not rewrite the display.
+
+In **Configuration**, set a positive **Pixel density** or choose **Reset** for macOS pixel
+resolutions with Tart 2.43 or later. Saving a resolution in points clears the custom density.
+For a stopped VM, a Tart that supports `set --mac` (2.41 or later) also accepts a unicast MAC
+address in six colon-separated octets. Choose either a specific or a random address.
+The app checks both the MAC and the display against the saved configuration.
+
+**CLI and inventory.** Serial console options are mutually exclusive, including those from
+old profiles, as Tart 2.43 requires. Terminal windows keep the app's `TART_HOME`. Changing the
+environment discards listings from the previous client, and checking Tart again refreshes its
+version even when the executable was replaced at the same path.
+
+The five-version matrix checks help, parsing and configuration using Linux VMs without an OS.
+It does not verify a complete guest session. Tartelette 1.1.0 also fixes copying, guest-agent
+recovery, metrics, console sessions, activity and images; see the [changelog](CHANGELOG.md).
 
 ### Keep Tart up to date
 
@@ -205,11 +271,65 @@ uninstalling Tartelette doesn't touch them.
 3. Copy something on your Mac — it's already on the VM's clipboard. The first time, macOS may ask
    whether Tartelette can read what you copy (see [Permissions](#permissions-macos-asks-for)).
 
+## Docker and k3s templates
+
+In **New VM** (**⌘N**), open **Template** and choose **Docker** or **k3s**, an unused VM name and
+where to save a **new Ed25519 key without a passphrase**. The private key is saved at the chosen
+path and the public key beside it with a `.pub` extension; existing files are not replaced.
+Only the public key is authorized in the guest.
+
+The sheet clones `ghcr.io/cirruslabs/ubuntu:latest`, starts the VM headless, waits for the Tart
+Guest Agent and runs the recipe inside it. Docker prepares Engine, Compose and Buildx; k3s
+prepares a single Kubernetes node. The image download and the guest need internet access. The
+sheet shows the phase and clone progress; afterwards, work from **Console** or over SSH with
+the key.
+
+After a failure, retry continues only on the clone made by that sheet, with the same recipe,
+location and VM identity. It cannot provision another existing VM with the same name.
+**Stop Setup** keeps the VM and keys; the recipe may still run inside the guest. Check its
+state before retrying.
+
+This flow publishes no ports or services on the Mac and configures no local Docker context or
+`kubectl`. The k3s kubeconfig stays in the guest and points to the guest's `127.0.0.1:6443`; it is
+never downloaded by the sheet. The recipe flushes the guest disk before reporting success.
+Use a normal guest shutdown to protect later changes.
+
+## Unix socket networking
+
+In **Run Options › Network › Local socket**, enter the absolute path of an existing Unix
+datagram socket (`AF_UNIX`, `SOCK_DGRAM`). This option requires Tart to advertise `--net-fd`
+(2.41 or later). You must own the socket and its local parent directory. The directory must
+not be writable by group or others. Paths are limited to 103 bytes. Choose a trusted peer.
+It receives the VM's Ethernet frames and can forward them to other networks. This mode
+replaces normal networking and provides neither DHCP nor NAT.
+
+The profile stores the peer path. Tartelette creates its own socket and passes descriptor 3
+to Tart at launch, so there is no command to copy. The peer should reply to the source address
+of each datagram. Quitting the app before stopping the VM can leave a temporary socket behind.
+Back up `profiles.json` before using this version if you might downgrade.
+
+## Local vsock sockets
+
+In **Run Options › Vsock Sockets**, explicitly add the guest vsock ports you want to use.
+It is off with no ports and requires Tart 2.43 or later. Tart creates `vsock-<port>.sock` in
+that VM's directory with mode **0600**; connections from this Mac use a Unix socket without
+opening a TCP or UDP port on the Mac. The corresponding service must exist in the guest.
+Mode 0600 does not isolate processes running as the same user.
+
+The app rejects duplicate ports, 0, 4294967295 and 8080 (reserved for the Tart Guest Agent).
+The VM directory must be on a local filesystem, owned by the current user and not writable by
+group or others. The full socket path must fit in 103 bytes.
+
+Any occupied path is rejected, including files, symlinks and residual sockets. Tartelette does
+not delete or replace what it finds there. Automatic cleanup on VM exit or suspension is not
+guaranteed; check the state before resolving an occupied path. Ports are saved in the app's
+profile; the MCP launch with fresh options does not load that profile.
+
 ## What you can do
 
 | Area | In the app | Tart equivalent |
 |------|------------|-----------------|
-| Create | New VM from a Cirrus Labs image, macOS IPSW (latest/file/URL), empty Linux VM, `.tvm` import | `clone`, `create --from-ipsw`, `create --linux`, `import` |
+| Create | Docker/k3s templates, new VM from a Cirrus Labs image, macOS IPSW (latest/file/URL), empty Linux VM, `.tvm` import | `clone`, `create --from-ipsw`, `create --linux`, `import` |
 | Run | Start in a window, headless, with VNC (Screen Sharing or built-in), in Recovery, or with any saved run options | `run` and all its flags |
 | Control | Request shutdown (graceful: macOS guests are asked through the Tart Guest Agent, with `SIGUSR2` when it doesn't answer; Linux guests get `SIGUSR2`), power off, suspend, force quit, show the VM window | `exec`, `SIGUSR2`, `stop`, `suspend` |
 | Configure | CPU, memory, display (pt/px, refit), grow or replace the disk, new MAC/serial | `set` |
@@ -270,6 +390,13 @@ Pick the engine per VM in **Run Options › Clipboard & Address** (or **Change�
 Bridge*, *Tart (SPICE)* or *Off*. With the bridge, VMs start with `--no-clipboard` so the two
 mechanisms never fight. Live sync turns on by itself when a VM starts; change that in
 **Settings › Clipboard › Turn on live sync when a VM starts**.
+
+Tartelette 1.1.0 keeps the clipboard engine chosen for each launch even with **Remember** off.
+Changing the saved profile applies to the next launch and does not change the active process's engine.
+When you reopen the app with a VM running, Tartelette checks the PID and start time of the
+process holding the VM lock to recover that choice. If it recognizes an earlier app launch
+but cannot verify the engine, it leaves the bridge off. Suspension stays disabled after
+reopening the app.
 
 Linux guests need a desktop session plus `wl-clipboard` or `xclip`/`xsel`; the Cirrus Labs
 server images have no desktop, so the bridge reports clipboard as unavailable there (file
@@ -370,6 +497,13 @@ direction: an agent running inside a VM can't control the Mac.
 | `read_file` | Reads a guest file in pages, as text or base64 |
 | `write_file` | Writes a file (text or base64), creates missing folders and verifies it with SHA-256 |
 
+**Run options.** The app starts a VM with its saved profile; **Start with Options…** lets you
+change it for one launch. `start_vm` creates fresh headless options with the defaults: it does
+not load the app's saved profile (network, shared folders, extra disks or clipboard).
+`create_sandbox` with `start: true` uses the same launch path. If the VM is already running,
+`start_vm` leaves it as it is and only waits for the guest agent when asked. To use a specific
+profile, start the VM from the app before using the MCP tools.
+
 | Limit | Default |
 |-------|---------|
 | `exec` timeout | 120 s (up to 1800 s) |
@@ -391,9 +525,14 @@ in about 5 seconds), running commands, writing and reading files, and stopping a
 
 ### Log and settings
 
-- **Log.** Every call is logged (time, agent client, tool, VM and outcome) in
-  `~/Library/Logs/Tartelette/agents.log`. **Settings › Agents** shows the latest 50 and reveals
-  the log with **Show Log in Finder**. Commands' standard input and file contents are never logged.
+- **Log.** Each call to a known tool produces one entry in
+  `~/Library/Logs/Tartelette/agents.log` when writable, including denied calls, invalid arguments
+  and missing Tart. Unknown tools (protocol errors), transport errors and cancellation before
+  execution are excluded. Entries contain time, client, operation, status, a valid VM name when
+  available and result metadata such as exit code or byte count. Client and VM names may be
+  visible. New entries omit commands, standard input, file paths, contents and raw error details.
+  This policy does not sanitize older logs. **Settings › Agents** shows the latest 50 entries and
+  reveals the log with **Show Log in Finder**. A write failure does not change the call's result.
 - **Settings.** They live in `~/Library/Application Support/Tartelette/agents.json` and apply
   immediately: agents see every change on their next call.
 - **Damaged file.** If `agents.json` is damaged, Tartelette never overwrites it silently, and
@@ -427,8 +566,9 @@ in about 5 seconds), running commands, writing and reading files, and stopping a
   never as command-line arguments.
 - **AI agents, only if you turn them on.** `tartelette-mcp` talks to the agent that launches it
   only over standard input and output and doesn't listen on any network port (it includes the MCP
-  SDK, which ships network transports it doesn't use). The call log never records commands'
-  standard input or file contents.
+  SDK, which ships network transports it doesn't use). New log entries omit commands, standard
+  input, paths, contents and raw errors; client and VM names may be visible. See
+  [Log and settings](#log-and-settings) for scope and exclusions.
 - **Not sandboxed, on purpose.** The app has to run `tart`, read `~/.tart` and inspect VM
   processes to measure their usage — things the macOS sandbox doesn't allow.
 

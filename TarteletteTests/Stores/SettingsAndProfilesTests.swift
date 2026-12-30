@@ -160,6 +160,48 @@ final class SettingsAndProfilesTests {
     #expect(store.profile(for: "vm").options == RunOptions(name: "vm"))
   }
 
+  // MARK: TartContext
+
+  @MainActor @Test func replacedExecutableAtTheSamePathIsRequeried() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let executable = directory.appendingPathComponent("tart")
+    let knownDump = #"{"command":{"subcommands":[{"commandName":"set","arguments":[]}]}}"#
+    func install(version: String, dumpHelp: String) throws {
+      let script = """
+        #!/bin/sh
+        case "$1" in
+          --version) echo \(version) ;;
+          --experimental-dump-help) printf '%s' '\(dumpHelp)' ;;
+        esac
+        """
+      try script.write(to: executable, atomically: true, encoding: .utf8)
+      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+    }
+    func waitUntil(_ condition: () -> Bool) async throws {
+      for _ in 0..<250 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    // A first binary at the path: its version answers, but its help dump isn't valid JSON.
+    try install(version: "2.43.0", dumpHelp: "{}")
+    let settings = AppSettings(defaults: defaults(), secrets: MemorySecretStore())
+    settings.tartExecutablePath = executable.path
+    let context = TartContext()
+    #expect(context.reload(settings: settings))
+    try await waitUntil { context.version == "2.43.0" }
+    #expect(!context.capabilities.isKnown)
+
+    // The binary is replaced in place: same path and settings, so the environment is unchanged,
+    // but what it answers is not. A cached answer would keep saying 2.43.0 / unknown.
+    try install(version: "2.44.0", dumpHelp: knownDump)
+    #expect(!context.reload(settings: settings))
+    try await waitUntil { context.version == "2.44.0" }
+    #expect(context.version == "2.44.0")
+    #expect(context.capabilities.isKnown, "the capability cache was replaced, not reused")
+    #expect(context.capabilities.supports("set"))
+  }
+
   // MARK: KeyValueGrid
 
   @Test func keyValueRowsGetStableUniqueIdentities() {

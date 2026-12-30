@@ -175,22 +175,30 @@ public enum GuestScripts {
   }
 
   /// Extracts a guest archive into `directory` without overwriting: clashing names get a " 2", " 3"…
-  /// suffix. Deletes the archive and prints the final path of every top-level entry.
+  /// suffix. Prints the final path of every top-level entry that actually arrives. Each move is
+  /// checked: an item that cannot move keeps its original in the temporary folder named on
+  /// stderr, and the command fails (exit 2) instead of announcing a partial success.
   public static func extractArchive(_ archive: String, into directory: String, os: VMOperatingSystem) -> [String] {
     shell(
       #"""
-      a=$(x "$1"); d=$(x "$2"); t="$d/.tartelette-$$"
-      mkdir -p "$t" && tar -xzf "$a" -C "$t" || { rm -rf "$t"; rm -f "$a"; exit 1; }
+      a=$(x "$1"); d=$(x "$2"); mkdir -p "$d" || exit 1
+      t=$(mktemp -d "$d/.tartelette-XXXXXXXX") || exit 1
+      tar -xzf "$a" -C "$t" || { rm -rf "$t"; rm -f "$a"; exit 1; }
       rm -f "$a"
-      for e in "$t"/* "$t"/.[!.]*; do
-        [ -e "$e" ] || continue
+      p=0
+      for e in "$t"/* "$t"/.[!.]* "$t"/..?*; do
+        [ -e "$e" ] || [ -L "$e" ] || continue
         n=$(basename "$e"); dst="$d/$n"; k=2
-        while [ -e "$dst" ]; do
+        while [ -e "$dst" ] || [ -L "$dst" ]; do
           case "$n" in ?*.*) dst="$d/${n%.*} $k.${n##*.}" ;; *) dst="$d/$n $k" ;; esac
           k=$((k + 1))
         done
-        mv "$e" "$dst" && printf '%s\n' "$dst"
+        if mv "$e" "$dst"; then printf '%s\n' "$dst"; else p=$((p + 1)); fi
       done
+      if [ "$p" -gt 0 ]; then
+        echo "$p item(s) could not be moved into place; they stayed in $t." >&2
+        exit 2
+      fi
       rmdir "$t" 2>/dev/null
       exit 0
       """#, [archive, directory], os: os)
@@ -363,22 +371,37 @@ public enum GuestScripts {
       xsel) xsel --clipboard --input >/dev/null 2>&1 ;;
     esac; }
     has() { types | grep -Eq "$1"; }
-    token() { { types; get text/plain | head -c 65536; if has '^image/png$'; then get image/png | head -c 1048576; fi; } | h | cut -c1-15; }
+    token() {
+      available=$(types)
+      {
+        printf '%s\n' "$available"
+        get text/plain
+        for mime in text/uri-list text/html image/png; do
+          if printf '%s\n' "$available" | grep -Fxq "$mime"; then get "$mime"; fi
+        done
+      } | h | cut -c1-15
+    }
 
     """#
 
   /// Prints `{"changeCount": N}` where N is a content hash token (Linux has no change counter).
+  ///
+  /// Stream each supported representation into the digest so suffix-only edits are detected.
   public static func linuxChangeCount() -> [String] {
     shell(linuxSetup + #"printf '{"changeCount":%s}' "$((0x$(token)))""#, [], os: .linux)
   }
 
   /// Prints a JSON manifest; flavours are staged to files in `stagingDirectory` and listed with UTIs.
+  /// A URI list carrying file URIs wins over the flavours, but one without any (an HTTPS link,
+  /// say) keeps them: the text is not dropped.
   public static func linuxRead(stagingDirectory: String) -> [String] {
     shell(
       linuxSetup + #"""
         d=$(x "$1"); mkdir -p "$d"; tok=$((0x$(token)))
+        uris=""; if has '^text/uri-list$'; then uris=$(get text/uri-list | tr -d '\r'); fi
+        if printf '%s\n' "$uris" | grep -q '^file://'; then kind=files; else kind=text; fi
         printf '{"changeCount":%s,"items":[' "$tok"; sep=""
-        if has '^text/uri-list$'; then :; else
+        if [ "$kind" = text ]; then
           for pair in 'text/plain|public.utf8-plain-text|^(text/plain|text/plain;charset=utf-8|UTF8_STRING|STRING)$' \
                       'text/html|public.html|^text/html$' 'image/png|public.png|^image/png$'; do
             mime=${pair%%|*}; rest=${pair#*|}; uti=${rest%%|*}; pattern=${rest#*|}
@@ -389,8 +412,8 @@ public enum GuestScripts {
           done
         fi
         printf '],"files":['; sep=""
-        if has '^text/uri-list$'; then
-          get text/uri-list | tr -d '\r' | grep '^file://' | while IFS= read -r uri; do printf '%s{"uri":"%s"}' "$sep" "$uri"; sep=,; done
+        if [ "$kind" = files ]; then
+          printf '%s\n' "$uris" | grep '^file://' | while IFS= read -r uri; do printf '%s{"uri":"%s"}' "$sep" "$uri"; sep=,; done
         fi
         printf ']}'
         """#, [stagingDirectory], os: .linux)

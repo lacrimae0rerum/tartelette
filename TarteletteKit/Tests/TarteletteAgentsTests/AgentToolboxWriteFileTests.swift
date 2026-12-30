@@ -186,7 +186,7 @@ struct AgentToolboxWriteFileTests {
     #expect(harness.auditEntries.map(\.outcome) == [.denied, .failed])
   }
 
-  @Test func fileToolsNeverRecordContentInTheAuditLog() async throws {
+  @Test func fileToolsNeverRecordPathsOrContentInTheAuditLog() async throws {
     let harness = try Self.harness()
     defer { harness.remove() }
     let path = harness.directory.file("token.txt").path
@@ -198,7 +198,7 @@ struct AgentToolboxWriteFileTests {
 
     #expect(read.content == secret)
     #expect(harness.auditEntries.map(\.tool) == ["write_file", "read_file"])
-    #expect(harness.auditEntries.allSatisfy { $0.detail?.contains(path) == true })
+    #expect(!harness.auditLogText.contains(path))
     #expect(!harness.auditLogText.contains(secret))
   }
 

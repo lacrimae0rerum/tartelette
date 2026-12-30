@@ -58,11 +58,19 @@ struct TemplateScriptsTests {
     #expect(try guest.authorizedKeys() == "ssh-rsa AAAAB3OtherKey someone@example\n\(Self.key)\n")
     #expect(try guest.permissions(".ssh") == 0o700)
     #expect(try guest.permissions(".ssh/authorized_keys") == 0o600)
-    #expect(steps(output) == ["Authorizing Tartelette's SSH key", "Installing Docker Engine", "Starting Docker"])
+    #expect(
+      steps(output) == [
+        "Authorizing Tartelette's SSH key", "Installing Docker Engine", "Starting Docker",
+        "Verifying Docker Compose and Buildx",
+      ])
     #expect(output.stdoutString.contains("Docker 28.5.1"))
     let calls = try guest.calls()
     #expect(calls.contains("sudo systemctl enable --now docker"))
     #expect(calls.contains("sudo usermod -aG docker \(NSUserName())"))
+    // The engine, Compose and Buildx are all checked before the ready line (finding 19).
+    #expect(calls.contains("docker compose version"))
+    #expect(calls.contains("sudo docker compose version"))
+    #expect(calls.contains("sudo docker buildx version"))
     #expect(!calls.contains { $0.contains("apt-get") })
   }
 
@@ -82,6 +90,37 @@ struct TemplateScriptsTests {
     #expect(apt.contains("DEBIAN_FRONTEND=noninteractive"))
     #expect(apt.contains("DPkg::Lock::Timeout="))
     #expect(!calls.contains { $0.contains("systemctl") })
+  }
+
+  /// Finding 19, the inverted `auditRecipeMissingPlugins` expectation: an engine whose Compose
+  /// and Buildx don't answer is not "already installed". The recipe installs again and fails
+  /// instead of reporting success.
+  @Test func dockerRecipeWithBrokenPluginsReinstallsAndFailsClosed() async throws {
+    let guest = try FakeGuest()
+    defer { guest.remove() }
+    try guest.installBaseTools()
+    try guest.tool(
+      "docker",
+      #"case "$1" in version) echo 28.5.1 ;; compose|buildx) echo "docker: '$1' is not a docker command." >&2; exit 125 ;; esac"#)
+    try guest.tool("apt-get", #"echo "E: Could not get lock /var/lib/dpkg/lock-frontend" >&2; exit 100"#)
+
+    let output = try await guest.transport.run(
+      TemplateScripts.provision(.docker, authorizedKey: Self.key, readinessTimeoutSeconds: 5))
+
+    #expect(output.status != 0)
+    #expect(TemplateScripts.readyUser(in: output.stdoutString) == nil)
+    #expect(output.stderrString.contains("Could not get lock"))
+    // The engine alone no longer skips the install: the plugins were requested again.
+    let calls = try guest.calls()
+    #expect(calls.contains { $0.contains("apt-get") })
+    #expect(!calls.contains { $0.contains("systemctl") })
+  }
+
+  /// The full install configures apt inside the guest, so its package list is checked directly
+  /// here; TPL-03 verifies the install itself on a real Ubuntu VM.
+  @Test func dockerInstallRequestsTheComposeAndBuildxPackages() {
+    let installs = TemplateScripts.docker.split(separator: "\n").filter { $0.contains("aptget install") }
+    #expect(installs.contains { $0.contains("docker-buildx-plugin") && $0.contains("docker-compose-plugin") })
   }
 
   // MARK: k3s
@@ -115,7 +154,18 @@ struct TemplateScriptsTests {
     #expect(!FileManager.default.fileExists(atPath: String(installer)))
   }
 
-  /// `curl … | sh` would hide this: without pipefail, sh reads an empty script and exits 0.
+  @Test func failedFlushDoesNotReportReady() async throws {
+    let guest = try FakeGuest()
+    defer { guest.remove() }
+    try guest.installBaseTools()
+    try guest.tool("k3s", FakeGuest.readyK3s)
+    try guest.tool("sync", "exit 1")
+    let output = try await guest.transport.run(TemplateScripts.provision(.k3s, authorizedKey: Self.key))
+    #expect(output.status != 0)
+    #expect(output.stderrString.contains("flush the guest disk"))
+    #expect(TemplateScripts.readyUser(in: output.stdoutString) == nil)
+  }
+
   @Test func k3sInstallerDownloadFailureIsReported() async throws {
     let guest = try FakeGuest()
     defer { guest.remove() }
@@ -226,6 +276,7 @@ private struct FakeGuest {
   func installBaseTools() throws {
     let sudo = #"[ "$1" = -n ] && shift; printf '%s\n' "sudo $*" >> "$FAKE_LOG"; exec "$@""#
     try write(sudo, to: bin.appendingPathComponent("sudo"))
+    try tool("sync", ":")
     try tool("systemctl", ":")
     try tool("usermod", ":")
   }

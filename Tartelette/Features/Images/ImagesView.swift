@@ -48,27 +48,16 @@ struct ImagesView: View {
     .navigationSubtitle(subtitle)
   }
 
-  private var cachedImages: [VMListing] {
-    model.library.images.filter { showsDigests || !$0.name.contains("@sha256:") || !hasTagEntries }
-  }
-
   private var visibleImages: [VMListing] {
-    let query = model.navigation.searchText.trimmingCharacters(in: .whitespaces)
-    let images = cachedImages
-    guard !query.isEmpty else { return images }
-    return images.filter { $0.name.localizedCaseInsensitiveContains(query) }
+    Self.displayedImages(
+      model.library.images, showsDigests: showsDigests,
+      cache: model.context.paths.ociCache, query: model.navigation.searchText)
   }
 
   private var hasDigestEntries: Bool { model.library.images.contains { $0.name.contains("@sha256:") } }
-  private var hasTagEntries: Bool { model.library.images.contains { !$0.name.contains("@sha256:") } }
 
   private var subtitle: String {
-    let images = model.library.images.filter { !$0.name.contains("@sha256:") }
-    let count = images.isEmpty ? model.library.images.count : images.count
-    guard count > 0 else { return "No downloaded images" }
-    let bytes = model.metrics.storage?.ociCacheBytes
-    let size = bytes.map { " · \(Formatting.bytes($0))" } ?? ""
-    return (count == 1 ? "1 image" : "\(count) images") + size
+    Self.subtitle(count: visibleImages.count, ociCacheBytes: model.navigation.searchText.isEmpty ? model.metrics.storage?.ociCacheBytes : nil)
   }
 
   @ViewBuilder private var emptyState: some View {
@@ -92,6 +81,52 @@ struct ImagesView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 14)
     }
+  }
+}
+
+extension ImagesView {
+  /// A repository can have several versions. Only the tag symlink identifies its exact digest.
+  static func displayedImages(
+    _ images: [VMListing], showsDigests: Bool, cache: URL? = nil, query: String = ""
+  ) -> [VMListing] {
+    let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let matches = search.isEmpty ? images : images.filter { $0.name.localizedCaseInsensitiveContains(search) }
+    guard !showsDigests, let cache else { return matches }
+    let aliases = Set(matches.compactMap { image -> String? in
+      let name = image.name
+      guard !isDigest(name), let colon = name.lastIndex(of: ":"),
+        !name[colon...].contains("/"), !name.hasPrefix("/"), !name.split(separator: "/").contains("..")
+      else { return nil }
+      let repo = repository(of: name)
+      let directory = cache.appendingPathComponent(repo, isDirectory: true)
+      let tag = directory.appendingPathComponent(String(name[name.index(after: colon)...]))
+      guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: tag.path) else { return nil }
+      let url = URL(fileURLWithPath: target, relativeTo: directory).standardizedFileURL
+      guard url.lastPathComponent.hasPrefix("sha256:"),
+        url.deletingLastPathComponent().resolvingSymlinksInPath().path == directory.resolvingSymlinksInPath().path,
+        FileManager.default.fileExists(atPath: url.path)
+      else { return nil }
+      return repo + "@" + url.lastPathComponent
+    })
+    return matches.filter { !aliases.contains($0.name) }
+  }
+
+  /// Whether Tart lists the entry by content digest rather than by tag.
+  static func isDigest(_ name: String) -> Bool { name.contains("@sha256:") }
+
+  /// The repository part of a reference: everything before `@` for a digest, everything before
+  /// the last `:` for a tag (a registry port, e.g. `registry:5000/repo`, keeps its colon).
+  static func repository(of name: String) -> String {
+    if let at = name.firstIndex(of: "@") { return String(name[..<at]) }
+    if let colon = name.lastIndex(of: ":") { return String(name[..<colon]) }
+    return name
+  }
+
+  /// The window subtitle, counting exactly what the section shows — no assumed equivalences.
+  static func subtitle(count: Int, ociCacheBytes: UInt64?) -> String {
+    guard count > 0 else { return "No downloaded images" }
+    let size = ociCacheBytes.map { " · \(Formatting.bytes($0))" } ?? ""
+    return (count == 1 ? "1 image" : "\(count) images") + size
   }
 }
 

@@ -1,10 +1,26 @@
 # Tartelette
 
-> Tartelette is a native macOS app (Apple silicon, macOS 14 or later) for creating, running, configuring and monitoring Tart virtual machines, with a clipboard that works in both directions. It embeds an MCP server, `Tartelette.app/Contents/MacOS/tartelette-mcp`, that lets AI agents on the Mac use the VMs the user shares with them: it runs over stdio only, listens on no network port and works while the app is closed. Agent access is off by default; only the user can turn it on and share VMs, in the app.
+> Tartelette is a native macOS app (Apple silicon, macOS 14 or later) for creating, running, configuring and monitoring Tart virtual machines, with a clipboard that works in both directions. Tartelette 1.1.0 embeds an MCP server, `Tartelette.app/Contents/MacOS/tartelette-mcp`, that lets AI agents on the Mac use the VMs the user shares with them: it runs over stdio only, listens on no network port and works while the app is closed. Agent access is off by default; only the user can turn it on and share VMs, in the app.
+
+[Tartelette 1.1.0, build 2](https://github.com/lacrimae0rerum/tartelette/releases/tag/v1.1.0) also includes the managed Tart installer, Docker/k3s templates and local socket options.
 
 AI agents asked to set up Tartelette should read the agent setup guide first. Never grant yourself access: don't edit Tartelette's settings files, ask the user instead. Never install or update Tart yourself either: the user does it in the app (Install Tart, or Check for Updates in Settings › General), and the MCP server uses the same Tart as the app, including the copy Tartelette manages.
 
+Known tool calls produce one audit entry when the log is writable, including denials, invalid arguments and missing Tart. Unknown tools, transport errors and cancellation before execution are excluded. New entries contain time, client, operation, status, a validated VM name when available and result metadata; client and VM names may be visible. They omit commands, stdin, file paths, contents and raw errors. This policy does not sanitize older logs.
+
+Configuration supports manual unicast MAC when Tart advertises set --mac, and editing positive macOS pixel density on Tart 2.43 or later. The app verifies the saved values.
+
+Compatibility in 1.1.0 includes Tart 2.43 serial option validation and preservation of existing macOS pixel density only with a known Tart release of 2.43 or later. On Tart 2.41 or later, Automatic cannot clear an explicit window-resizing preference. Linux suspension needs a known Tart release of 2.42 or later, a valid machine identifier and a proven compatible launch with --suspendable. CLI matrix checks used Linux VMs without an OS; they do not prove a complete guest session.
+
+The New VM › Template UI clones Ubuntu for Docker Engine with Compose/Buildx or single-node k3s. The user chooses where a new Ed25519 key without a passphrase is saved; only its public key enters the guest. Retry is restricted to that sheet's clone, recipe, location and identity. Stop Setup keeps VM and keys and may leave the guest recipe running. No Mac ports or services are published; the k3s kubeconfig stays in the guest and uses its own 127.0.0.1:6443. This UI is separate from MCP Template access and create_sandbox.
+
+Run Options › Network › Local socket requires detected --net-fd (Tart 2.41+). Choose a trusted, user-owned AF_UNIX datagram peer in a local directory owned by the user and not writable by others. The profile stores its path. Only TartClient.launch supplies the descriptor. The peer can forward Ethernet frames externally. No DHCP or NAT is supplied by this mode.
+
+Run Options › Vsock Sockets is opt-in for Tart 2.43 or later: Tart creates vsock-<port>.sock in the VM directory with mode 0600, without a Mac TCP/UDP listener. Occupied paths, including residual sockets, are rejected; Tartelette does not remove them and cleanup on exit or suspension is not guaranteed. Directory ownership/local-filesystem and port/path limits apply. MCP start_vm does not load the app's saved vsock ports.
+
 ## Agent setup
+
+`start_vm` starts headless with fresh default options, without loading the app's saved run profile. `create_sandbox` with `start: true` uses the same launch path. Already-running VMs keep their current options; use the app to start a VM that needs its saved profile.
 
 - [Set up Tartelette's MCP server](https://github.com/lacrimae0rerum/tartelette/blob/main/docs/AGENT_SETUP.md): step-by-step setup and verification for AI agents, with access levels, working tips and troubleshooting
 

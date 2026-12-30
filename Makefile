@@ -26,16 +26,15 @@ assets:
 	swift Tools/BrandKit/render.swift "$(CURDIR)"
 
 ## Re-render the brand assets into a temporary folder and fail if they differ from the committed
-## ones (the project itself is never touched).
+## ones (the project itself is never touched). Everything is compared byte-exactly except the two
+## menu bar glyph PDFs, whose CoreGraphics serialization (object numbering, key order) varies
+## across macOS versions: those are verified semantically — content streams, structure keys, pinned
+## metadata — and rasterized at every integer scale from 1x through 8x.
 check-assets:
 	@tmp=$$(mktemp -d) || exit 1; trap 'rm -rf "$$tmp"' EXIT; \
 	swift Tools/BrandKit/render.swift "$$tmp" >/dev/null || exit 1; \
-	status=0; \
-	for item in $(BRAND_ASSETS); do \
-		diff -r -q "$$tmp/Tartelette/$$item" "Tartelette/$$item" || status=1; \
-	done; \
-	if [ $$status -ne 0 ]; then \
-		echo "Brand assets differ from Tools/BrandKit/render.swift: run 'make assets' and commit."; exit 1; \
+	if ! swift Tools/BrandKit/compare-assets.swift "$$tmp/Tartelette" "Tartelette" $(BRAND_ASSETS); then \
+	  echo "Brand assets differ from Tools/BrandKit/render.swift: run 'make assets' and commit."; exit 1; \
 	fi; \
 	echo "Brand assets match Tools/BrandKit/render.swift."
 

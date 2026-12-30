@@ -73,7 +73,7 @@ extension AgentToolbox {
       let result = AgentExecResult(
         exitCode: output.status, stdout: stdout.text, stderr: stderr.text, stdoutTruncated: stdout.truncated,
         stderrTruncated: stderr.truncated, stdoutBytes: output.stdout.count, stderrBytes: output.stderr.count)
-      return (result, "exit \(output.status): \(command)")
+      return (result, "exit \(output.status)")
     }
   }
 

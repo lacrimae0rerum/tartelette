@@ -73,7 +73,7 @@ extension AgentToolbox {
         throw error
       }
       let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-      return (AgentWriteFileResult(path: path, bytesWritten: data.count, sha256: digest), "\(path), \(data.count) bytes")
+      return (AgentWriteFileResult(path: path, bytesWritten: data.count, sha256: digest), "\(data.count) bytes")
     }
   }
 }

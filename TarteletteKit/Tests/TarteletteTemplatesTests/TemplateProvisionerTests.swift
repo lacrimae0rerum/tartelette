@@ -58,6 +58,16 @@ struct TemplateProvisionerTests {
     #expect(harness.events.phases.last == .readingKubeconfig)
   }
 
+  @Test func canLeaveKubeconfigInTheGuest() async throws {
+    let harness = try Harness()
+    defer { harness.remove() }
+    try harness.tart.setFlag("agent-answers")
+    try harness.tart.setFlag("recipe-stdout", "TARTELETTE_TEMPLATE_READY user=admin\n")
+    let result = try await harness.provisioner.provision(.k3s, vm: "cluster", authorizedKey: Self.key, includeKubeconfig: false)
+    #expect(result.kubeconfig == nil)
+    #expect(!harness.tart.calls.contains("exec cluster kubeconfig"))
+  }
+
   // MARK: Failures
 
   @Test func cloneFailureStopsBeforeStarting() async throws {
@@ -146,7 +156,7 @@ struct TemplateProvisionerTests {
   }
 
   @Test func aRecipeThatHangsTimesOutAndIsCancelled() async throws {
-    let harness = try Harness(timing: .init(recipe: .seconds(1)))
+    let harness = try Harness(timing: .init(recipe: .seconds(1), recipeStop: .milliseconds(300)))
     defer { harness.remove() }
     try harness.tart.setFlag("agent-answers")
     try harness.tart.setFlag("recipe-hangs")
@@ -155,10 +165,59 @@ struct TemplateProvisionerTests {
     let error = await #expect(throws: TemplateProvisionError.self) {
       try await harness.provisioner.create(.docker, named: "dev", authorizedKey: Self.key)
     }
-    #expect(error == .recipeTimedOut(vm: "dev", seconds: 1))
+    #expect(error == .recipeTimedOut(vm: "dev", seconds: 1, localStop: .stopped))
     #expect(ContinuousClock.now - started < .seconds(10))
     try await Task.sleep(for: .milliseconds(300))
     #expect(!harness.tart.isAlive("recipe"))
+  }
+
+  /// Finding 20: a child that ignores SIGINT can't be left behind. The timeout isn't reported
+  /// until the local process is confirmed gone — SIGTERM here — and the error says separately
+  /// that the recipe's side inside the guest is unknown.
+  @Test func aRecipeThatIgnoresInterruptIsForceTerminatedBeforeTheTimeoutIsReported() async throws {
+    let harness = try Harness(timing: .init(recipe: .seconds(1), recipeStop: .milliseconds(300)))
+    defer { harness.remove() }
+    try harness.tart.setFlag("agent-answers")
+    try harness.tart.setFlag("recipe-hangs")
+    try harness.tart.setFlag("recipe-ignores-int")
+
+    let started = ContinuousClock.now
+    let error = await #expect(throws: TemplateProvisionError.self) {
+      try await harness.provisioner.create(.docker, named: "dev", authorizedKey: Self.key)
+    }
+    guard case .recipeTimedOut(let vm, let seconds, let localStop) = error else {
+      Issue.record("unexpected \(String(describing: error))")
+      return
+    }
+    #expect(vm == "dev" && seconds == 1)
+    #expect(localStop == .forced)
+    // No orphan, and the wait stays bounded.
+    #expect(!harness.tart.isAlive("recipe"))
+    #expect(ContinuousClock.now - started < .seconds(5))
+    // The local end and the recipe inside the guest are reported as different things.
+    #expect(error?.localizedDescription.contains("terminated") == true)
+    #expect(error?.localizedDescription.contains("inside the guest") == true)
+    // The VM is never deleted.
+    #expect(!harness.tart.calls.contains { $0.hasPrefix("delete") || $0.hasPrefix("stop") })
+  }
+
+  /// Finding 20, the cancellation side: cancelling the provisioning ends a recipe process that
+  /// ignores SIGINT instead of abandoning it.
+  @Test func cancellingTheRecipeEndsALocalProcessThatIgnoresInterrupt() async throws {
+    let harness = try Harness(timing: .init(recipe: .seconds(30), recipeStop: .milliseconds(300)))
+    defer { harness.remove() }
+    try harness.tart.setFlag("agent-answers")
+    try harness.tart.setFlag("recipe-hangs")
+    try harness.tart.setFlag("recipe-ignores-int")
+
+    let started = ContinuousClock.now
+    let task = Task { try await harness.provisioner.create(.docker, named: "dev", authorizedKey: Self.key) }
+    try await Task.sleep(for: .milliseconds(500))
+    task.cancel()
+
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(!harness.tart.isAlive("recipe"))
+    #expect(ContinuousClock.now - started < .seconds(5))
   }
 
   @Test func anUnreadableKubeconfigIsReported() async throws {

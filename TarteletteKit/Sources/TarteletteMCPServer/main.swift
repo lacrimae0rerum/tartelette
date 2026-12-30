@@ -1,5 +1,6 @@
 import Foundation
 import MCP
+import TarteletteAgents
 import TarteletteMCP
 
 // `tartelette-mcp`: the MCP server agents launch to use the VMs shared with them in Tartelette.
@@ -41,9 +42,12 @@ if let option = options.first {
 
 // Settings are read for every tool call, so changes made in the app apply at once. When Tart
 // can't be found, the server still runs and each tool explains how to install or choose it.
-let server = AgentMCPServer(version: version) { clientName in
-  try TarteletteSettings(defaults: TarteletteSettings.appDefaults()).makeToolbox(clientName: clientName)
-}
+let server = AgentMCPServer(
+  version: version,
+  makeToolbox: { clientName in
+    try TarteletteSettings(defaults: TarteletteSettings.appDefaults()).makeToolbox(clientName: clientName)
+  },
+  auditLogFile: AgentPaths.standard.auditLogFile)
 do {
   let running = try await server.start(on: DrainingTransport(StdioTransport()))
   await running.waitUntilCompleted()

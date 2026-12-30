@@ -21,6 +21,7 @@ struct SheetScaffold<Content: View>: View {
   var isWorking = false
   /// Shown above the buttons in red, e.g. the last error.
   var errorMessage: String?
+  var onCancel: (() -> Void)?
   var onPrimary: () -> Void
   @ViewBuilder var content: () -> Content
 
@@ -71,7 +72,9 @@ struct SheetScaffold<Content: View>: View {
             ProgressView().controlSize(.small)
           }
           Spacer()
-          Button("Cancel", role: .cancel) { dismiss() }
+          Button("Cancel", role: .cancel) {
+            if let onCancel { onCancel() } else { dismiss() }
+          }
             .keyboardShortcut(.cancelAction)
           Button(primaryTitle, role: primaryRole, action: onPrimary)
             .keyboardShortcut(.defaultAction)

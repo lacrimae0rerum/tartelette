@@ -20,6 +20,7 @@ struct RunOptionsEditor: View {
       DisplayOptionsSection(profile: $profile, os: os)
       ClipboardOptionsSection(profile: $profile, os: os)
       NetworkOptionsSection(options: $profile.options, softnet: softnet)
+      VsockOptionsSection(options: $profile.options, vmName: vmName)
       SharingOptionsSection(options: $profile.options, os: os)
       DiskOptionsSection(options: $profile.options)
       DeviceOptionsSection(profile: $profile, os: os)
@@ -43,7 +44,9 @@ struct RunOptionsIssue: Hashable, Identifiable {
 }
 
 enum RunOptionsValidation {
-  static func issues(for profile: RunProfile, os: VMOperatingSystem, softnet: SoftnetState) -> [RunOptionsIssue] {
+  static func issues(
+    for profile: RunProfile, os: VMOperatingSystem, softnet: SoftnetState, suspendProblems: [String] = []
+  ) -> [RunOptionsIssue] {
     let options = profile.options
     var issues: [RunOptionsIssue] = []
     func error(_ message: String) { issues.append(RunOptionsIssue(severity: .error, message: message)) }
@@ -54,7 +57,9 @@ enum RunOptionsValidation {
       error("Sending system shortcuts to the guest only works with Tart's window.")
     }
     if options.suspendable {
-      if os != .macOS { error("Only macOS VMs can be suspended.") }
+      // The platform gates from `SuspendSupport` (empty for macOS): a Linux VM needs Tart 2.42
+      // and a machine identifier, and Tart refuses to suspend a VM it can't identify.
+      for problem in suspendProblems { error(problem) }
       if options.noTrackpad || options.noKeyboard || options.noPointer {
         error("Suspendable VMs need their keyboard, pointer and trackpad.")
       }
@@ -114,6 +119,15 @@ enum RunOptionsValidation {
       }
     case .hostOnly:
       if !HostSupport.atLeast(26) { error("Host-only networking needs macOS 26 or later on this Mac.") }
+    case .localSocket(let peer):
+      if let problem = LocalDatagramPeer.problem(for: (peer as NSString).expandingTildeInPath) {
+        error(problem)
+      }
+    }
+
+    if !options.vsockPorts.isEmpty {
+      for problem in VsockSockets.portProblems(for: options.vsockPorts) { error(problem) }
+      if !HostSupport.atLeast(14) { error("Vsock sockets need macOS 14 or later on this Mac.") }
     }
 
     if options.display == .vnc {
@@ -206,6 +220,26 @@ extension View {
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
         status.refresh(context)
       }
+  }
+}
+
+/// Only offer commands that can be run as shown in Terminal.
+struct RunCommandPreview: View {
+  let options: RunOptions
+  let hasErrors: Bool
+
+  var commandLine: String? {
+    guard !hasErrors else { return nil }
+    if case .localSocket = options.network { return nil }
+    return TartCommand.run(options).commandLine
+  }
+
+  var body: some View {
+    if let commandLine {
+      CommandPreview(commandLine: commandLine)
+    } else if case .localSocket = options.network {
+      InlineNotice(.info, "Tartelette connects the local socket at launch. The file descriptor cannot be reused in Terminal.")
+    }
   }
 }
 
@@ -341,7 +375,7 @@ private struct ClipboardOptionsSection: View {
 // MARK: - Network
 
 private enum NetworkMode: String, CaseIterable, Identifiable {
-  case shared, bridged, softnet, hostOnly
+  case shared, bridged, softnet, hostOnly, localSocket
   var id: String { rawValue }
 
   init(_ network: RunOptions.Network) {
@@ -351,6 +385,7 @@ private enum NetworkMode: String, CaseIterable, Identifiable {
       case .bridged: .bridged
       case .softnet: .softnet
       case .hostOnly: .hostOnly
+      case .localSocket: .localSocket
       }
   }
 
@@ -360,6 +395,7 @@ private enum NetworkMode: String, CaseIterable, Identifiable {
     case .bridged: "Bridged"
     case .softnet: "Softnet (isolated)"
     case .hostOnly: "Host only"
+    case .localSocket: "Local socket"
     }
   }
 
@@ -369,6 +405,7 @@ private enum NetworkMode: String, CaseIterable, Identifiable {
     case .bridged: "--net-bridged"
     case .softnet: "--net-softnet"
     case .hostOnly: "--net-host"
+    case .localSocket: "--net-fd"
     }
   }
 }
@@ -407,6 +444,8 @@ private struct NetworkOptionsSection: View {
         if !HostSupport.atLeast(26) {
           InlineNotice(.error, "Host-only networking needs macOS 26 or later on this Mac.")
         }
+      case .localSocket(let peer):
+        localSocketRows(peer: peer)
       }
     } header: {
       Text("Network")
@@ -418,6 +457,7 @@ private struct NetworkOptionsSection: View {
 
   private func isAvailable(_ mode: NetworkMode) -> Bool {
     guard let flag = mode.flag else { return true }
+    if mode == .localSocket, !model.context.capabilities.isKnown { return false }
     if mode == .hostOnly, !HostSupport.atLeast(26) { return false }
     return model.context.capabilities.supports("run", option: flag)
   }
@@ -428,6 +468,7 @@ private struct NetworkOptionsSection: View {
     case .bridged: "The VM joins the network directly and gets its own address from your router."
     case .softnet: "NAT with a packet filter: the VM can only reach the internet unless you allow more."
     case .hostOnly: "The VM can only talk to this Mac and other VMs."
+    case .localSocket: "Ethernet frames go through a local Unix socket you provide."
     }
   }
 
@@ -439,6 +480,7 @@ private struct NetworkOptionsSection: View {
       options.network = .bridged(interfaces: preferred)
     case .softnet: options.network = .softnet(RunOptions.SoftnetOptions())
     case .hostOnly: options.network = .hostOnly
+    case .localSocket: options.network = .localSocket(peer: "")
     }
   }
 
@@ -499,6 +541,21 @@ private struct NetworkOptionsSection: View {
       .foregroundStyle(.secondary)
   }
 
+  @ViewBuilder
+  private func localSocketRows(peer: String) -> some View {
+    TextField(
+      "/path/to/peer.sock",
+      text: Binding(
+        get: { peer },
+        set: { options.network = .localSocket(peer: $0) })
+    )
+    Text(
+      "Tartelette creates a Unix datagram socket in its own private temporary folder, connects it to this peer and passes it to Tart with --net-fd. Use a trusted peer in a folder you own. It can forward VM traffic to other networks."
+    )
+      .font(.caption)
+      .foregroundStyle(.secondary)
+  }
+
 }
 
 /// Input checks for network token lists. Strict on purpose: anything Softnet would reject at
@@ -532,6 +589,62 @@ enum NetworkValidators {
     guard text == "0" || text.first != "0" else { return nil }
     guard let value = Int(text), value <= maximum else { return nil }
     return value
+  }
+}
+
+// MARK: - Vsock
+
+/// `--vsock-socket`: exposes guest vsock ports as Unix sockets inside the VM's directory.
+/// Opt-in and off unless ports are added; Tart (2.43+) creates and owns the socket files.
+private struct VsockOptionsSection: View {
+  @Binding var options: RunOptions
+  let vmName: String
+  @Environment(AppModel.self) private var model
+
+  var body: some View {
+    Section {
+      TokenListEditor(
+        title: "Guest vsock ports", tokens: ports, placeholder: "4000", validator: Self.validPort)
+        .requiresFlag("--vsock-socket")
+
+      if !HostSupport.atLeast(14) {
+        InlineNotice(.error, "Vsock sockets need macOS 14 or later on this Mac.")
+      }
+
+      Text(location)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .textSelection(.enabled)
+    } header: {
+      Text("Vsock Sockets")
+    }
+  }
+
+  private var ports: Binding<[String]> {
+    Binding(
+      get: { options.vsockPorts.map(String.init) },
+      set: { options.vsockSocketPorts = $0.compactMap { UInt32($0) } })
+  }
+
+  /// Where Tart will bind the sockets, so the location is known before starting.
+  private var location: String {
+    let directory = (model.context.paths.vmDirectory(vmName).path as NSString).abbreviatingWithTildeInPath
+    let names = options.vsockPorts.map { VsockSockets.socketName(for: $0) }.sorted()
+    let head = names.isEmpty
+      ? "Off by default. Add a port to expose it as vsock-<port>.sock in the VM's directory:"
+      : "Tart binds \(ListFormatter.localizedString(byJoining: names)) in \(directory)."
+    return head
+      + " Connections reach the guest over virtio-vsock from this Mac only — no network port is opened,"
+      + " and Tart creates the socket with mode 0600."
+  }
+
+  /// Plain decimal port numbers; the ports Tart refuses are caught by validation.
+  private static func validPort(_ value: String) -> String? {
+    guard
+      !value.isEmpty, value.allSatisfy({ $0.isASCII && $0.isNumber }),
+      let port = UInt32(value), port > 0, port < UInt32.max
+    else { return "Enter a whole number between 1 and \(UInt32.max - 1)." }
+    return nil
   }
 }
 
@@ -810,7 +923,10 @@ private struct DeviceOptionsSection: View {
     let options = $profile.options
 
     Section {
-      Toggle(isOn: Binding(get: { !options.wrappedValue.noAudio }, set: { options.wrappedValue.noAudio = !$0 })) {
+      Toggle(isOn: Binding(
+        get: { !options.wrappedValue.suspendable && !options.wrappedValue.noAudio },
+        set: { options.wrappedValue.noAudio = !$0 }
+      )) {
         Text("Audio")
         Text("Passes the microphone and speakers through to the guest.")
       }
@@ -844,13 +960,16 @@ private struct DeviceOptionsSection: View {
       }
       .requiresFlag("--no-usb-accessories")
 
-      if os == .macOS {
-        Toggle(isOn: options.suspendable) {
-          Text("Suspendable")
-          Text("Lets you suspend the VM and resume it later. Disables audio and the entropy device.")
-        }
-        .requiresFlag("--suspendable")
-      } else {
+      Toggle(isOn: options.suspendable) {
+        Text("Suspendable")
+        Text(
+          os == .macOS
+            ? "Lets you suspend the VM and resume it later. Disables audio and the entropy device."
+            : "Requires Tart 2.42 or later. Tart disables audio and manages input devices. Keep keyboard and pointer enabled.")
+      }
+      .requiresFlag("--suspendable")
+
+      if os == .linux {
         Toggle(isOn: options.nested) {
           Text("Nested virtualization")
           Text(

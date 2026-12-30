@@ -44,17 +44,17 @@ struct VMRunOptionsTab: View {
     let os = model.library.os(of: vmName)
     // Preview, validation and launch all use the same effective options.
     let effective = draft.effectiveOptions(for: os)
-    let issues = RunOptionsValidation.issues(for: draft, os: os, softnet: softnet.state)
+    let issues = RunOptionsValidation.issues(
+      for: draft, os: os, softnet: softnet.state, suspendProblems: model.library.suspendProblems(of: vmName))
     let hasErrors = issues.contains { $0.severity == .error }
     let isDirty = draft != saved
     let running = model.library.isRunning(vmName)
-    let command = TartCommand.run(effective)
 
     return VStack(spacing: 10) {
       if !issues.isEmpty {
         RunOptionsIssueList(issues: issues)
       }
-      CommandPreview(commandLine: command.commandLine)
+      RunCommandPreview(options: effective, hasErrors: hasErrors)
       HStack {
         Button("Restore Defaults") {
           model.profiles.reset(vmName)

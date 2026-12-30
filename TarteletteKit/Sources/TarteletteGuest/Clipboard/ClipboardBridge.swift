@@ -160,7 +160,11 @@ public actor ClipboardBridge {
       await removeGuest([guestArchive], endpoint)
       throw error
     }
-    return output.stdoutString.split(whereSeparator: \.isNewline).map(String.init)
+    let paths = output.stdoutString.split(whereSeparator: \.isNewline).map(String.init)
+    guard paths.count == files.count else {
+      throw GuestTransportError.unexpectedOutput("Confirmed \(paths.count) destinations for \(files.count) items. Check the guest folder before retrying.")
+    }
+    return paths
   }
 
   /// Copies guest files or folders into a new folder inside `directory` and returns the local URLs.

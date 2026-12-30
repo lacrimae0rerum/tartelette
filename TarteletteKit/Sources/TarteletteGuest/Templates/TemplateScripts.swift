@@ -89,11 +89,15 @@ public enum TemplateScripts {
 
     """#
 
-  /// Docker Engine from Docker's apt repository, as docs.docker.com/engine/install/ubuntu describes.
+  /// Docker Engine from Docker's apt repository, as docs.docker.com/engine/install/ubuntu
+  /// describes. Compose and Buildx are part of that install and of what the template promises
+  /// (finding 19): they're checked before skipping the install and verified before the ready line.
   static let docker = #"""
     step "Installing Docker Engine"
-    if command -v docker >/dev/null 2>&1; then
-      echo "Docker is already installed."
+    if command -v docker >/dev/null 2>&1 \
+       && docker compose version >/dev/null 2>&1 \
+       && docker buildx version >/dev/null 2>&1; then
+      echo "Docker Engine, Compose and Buildx are already installed."
     else
       command -v apt-get >/dev/null 2>&1 || fail "This template needs Ubuntu: apt-get wasn't found."
       aptget update
@@ -112,6 +116,9 @@ public enum TemplateScripts {
     $S usermod -aG docker "$u"
     waitfor "Docker" $S docker info
     printf 'Docker %s\n' "$($S docker version --format '{{.Server.Version}}')"
+    step "Verifying Docker Compose and Buildx"
+    $S docker compose version || fail "Docker Compose isn't working; provision again once it is."
+    $S docker buildx version || fail "Docker Buildx isn't working; provision again once it is."
 
     """#
 
@@ -134,7 +141,9 @@ public enum TemplateScripts {
 
     """#
 
+  // A hard stop immediately after provisioning can otherwise leave zero-byte k3s credentials.
   static let ready = #"""
+    sync || fail "Could not flush the guest disk."
     printf '\#(readyMarker) user=%s\n' "$u"
     """#
 }
